@@ -24,25 +24,8 @@ const timeGt = (a, b) => Boolean(timeValue(a) && timeValue(b) && a > b);
 
 /** Pure presentation: builds period rows × day columns out of raw timetable rows. */
 export const TimetableGrid = ({ rows = [], periods = [], canEdit = false, onCellClick, onEntryClick }) => {
-  const byCell = useMemo(() => {
-    const map = new Map();
-    rows.forEach((r) => {
-      const n = Number(r.periodNumber) || 0;
-      if (!n || !r.day) return;
-      const key = `${r.day}|${n}`;
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(r);
-    });
-    return map;
-  }, [rows]);
-
-  const unscheduled = useMemo(
-    () => rows.filter((r) => !Number(r.periodNumber) || !r.day),
-    [rows]
-  );
-
   const columns = useMemo(() => {
-    const hasSunday = rows.some((r) => String(r.day || '') === 'Sunday');
+    const hasSunday = rows.some((r) => String(r.day || '').trim().toLowerCase() === 'sunday');
     return hasSunday ? WEEKDAY_COLUMNS.concat('Sunday') : WEEKDAY_COLUMNS;
   }, [rows]);
 
@@ -63,6 +46,24 @@ export const TimetableGrid = ({ rows = [], periods = [], canEdit = false, onCell
       if (timeValue(r.endTime) && (!current.endTime || r.endTime > current.endTime)) current.endTime = r.endTime;
       map.set(n, current);
     });
+
+    // Also account for legacy/un-numbered rows with start times
+    const unnumbered = rows.filter((r) => !Number(r.periodNumber) && timeValue(r.startTime));
+    const sortedStarts = [...new Set(unnumbered.map((r) => r.startTime))].sort();
+    sortedStarts.forEach((st) => {
+      const exists = [...map.values()].some((p) => p.startTime === st);
+      if (!exists) {
+        let nextP = 1;
+        while (map.has(nextP) && map.get(nextP).startTime) nextP += 1;
+        const matchingRow = unnumbered.find((r) => r.startTime === st);
+        map.set(nextP, {
+          periodNumber: nextP,
+          startTime: st,
+          endTime: timeValue(matchingRow?.endTime) || '',
+        });
+      }
+    });
+
     const known = [...map.keys()];
     const max = Math.max(8, ...known);
     const all = [];
@@ -71,6 +72,38 @@ export const TimetableGrid = ({ rows = [], periods = [], canEdit = false, onCell
     }
     return all;
   }, [rows, periods]);
+
+  const byCell = useMemo(() => {
+    const map = new Map();
+    rows.forEach((r) => {
+      if (!r.day) return;
+      let n = Number(r.periodNumber) || 0;
+      if (!n && r.startTime) {
+        const matched = periodRows.find((p) => p.startTime === r.startTime);
+        if (matched) n = matched.periodNumber;
+      }
+      if (!n) return;
+      const normDay = String(r.day || '').trim().toLowerCase();
+      const key = `${normDay}|${n}`;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(r);
+    });
+    return map;
+  }, [rows, periodRows]);
+
+  const unscheduled = useMemo(
+    () =>
+      rows.filter((r) => {
+        if (!r.day) return true;
+        let n = Number(r.periodNumber) || 0;
+        if (!n && r.startTime) {
+          const matched = periodRows.find((p) => p.startTime === r.startTime);
+          if (matched) n = matched.periodNumber;
+        }
+        return !n;
+      }),
+    [rows, periodRows]
+  );
 
   return (
     <div className="stack">
@@ -92,12 +125,20 @@ export const TimetableGrid = ({ rows = [], periods = [], canEdit = false, onCell
                   </div>
                 </td>
                 {columns.map((day) => {
-                  const entries = byCell.get(`${day}|${period.periodNumber}`) || [];
+                  const normDay = String(day || '').trim().toLowerCase();
+                  let entries = byCell.get(`${normDay}|${period.periodNumber}`) || [];
+                  if (entries.length === 0 && period.startTime) {
+                    entries = rows.filter(
+                      (r) =>
+                        String(r.day || '').trim().toLowerCase() === normDay &&
+                        r.startTime === period.startTime
+                    );
+                  }
                   return (
                     <td
                       key={day}
                       className={canEdit ? 'tt-cell tt-cell-editable' : 'tt-cell'}
-                      onClick={canEdit && onCellClick ? () => onCellClick(day, period.periodNumber) : undefined}
+                      onClick={canEdit && onCellClick ? () => onCellClick(day, period.periodNumber, period.startTime, period.endTime) : undefined}
                     >
                       {entries.map((entry) => (
                         onEntryClick ? (
@@ -205,8 +246,8 @@ const TimetableCellModal = ({ open, entry, defaults, semester, section, periods,
       const previous = periods.find((p) => Number(p.periodNumber) === periodNumber - 1);
       setValues({
         ...emptyValues(defaults),
-        startTime: periodTimes?.startTime || previous?.endTime || '',
-        endTime: periodTimes?.endTime || '',
+        startTime: defaults?.startTime || periodTimes?.startTime || previous?.endTime || '',
+        endTime: defaults?.endTime || periodTimes?.endTime || '',
       });
     }
   }, [open, entry, defaults, periods]);
@@ -433,7 +474,7 @@ export const TimetablePage = () => {
                 rows={grid.rows}
                 periods={grid.periods}
                 canEdit={canManage}
-                onCellClick={canManage ? (day, periodNumber) => setModal({ open: true, entry: null, defaults: { day, periodNumber } }) : undefined}
+                onCellClick={canManage ? (day, periodNumber, startTime, endTime) => setModal({ open: true, entry: null, defaults: { day, periodNumber, startTime, endTime } }) : undefined}
                 onEntryClick={canManage ? (entry) => setModal({ open: true, entry, defaults: null }) : undefined}
               />
             )}

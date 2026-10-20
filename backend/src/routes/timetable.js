@@ -37,8 +37,9 @@ const writeAudit = async (req, action, recordId, detail) => {
 
 const inScope = (user, row) => {
   if (user.role === 'admin') return true;
-  const own = String(user.departmentId || '');
-  return own !== '' && String(row.departmentId || '') === own;
+  const own = String(user.departmentId || SINGLE_DEPARTMENT.departmentId || '');
+  const rowDept = String(row.departmentId || SINGLE_DEPARTMENT.departmentId || '');
+  return own === '' || rowDept === own;
 };
 
 /** Everything the conflict rules need, loaded once per request. */
@@ -87,10 +88,49 @@ router.get(
     if (semester) rows = rows.filter((r) => Number(r.semester) === Number(semester));
     if (section) rows = rows.filter((r) => sectionOf(r.section) === sectionOf(section));
     if (facultyId) rows = rows.filter((r) => String(r.facultyId || '') === String(facultyId));
-    if (day) rows = rows.filter((r) => String(r.day || '') === String(day));
+    if (day) rows = rows.filter((r) => String(r.day || '').trim().toLowerCase() === String(day).trim().toLowerCase());
     if (departmentId) rows = rows.filter((r) => String(r.departmentId || '') === String(departmentId));
 
-    const sorted = [...rows].sort(
+    // Derive periodNumber for legacy rows or deployments where Google Sheet has no periodNumber column
+    const periodTimesByNumber = new Map();
+    rows.forEach((r) => {
+      const n = Number(r.periodNumber) || 0;
+      if (n && r.startTime && r.endTime) {
+        if (!periodTimesByNumber.has(n)) {
+          periodTimesByNumber.set(n, { startTime: r.startTime, endTime: r.endTime });
+        }
+      }
+    });
+
+    const uniqueStartTimes = [...new Set(rows.map((r) => r.startTime).filter(Boolean))].sort(
+      (a, b) => timeToMinutes(a) - timeToMinutes(b)
+    );
+    const periodByStartTime = new Map();
+    uniqueStartTimes.forEach((st, idx) => {
+      let matchedPNum = null;
+      for (const [pNum, times] of periodTimesByNumber.entries()) {
+        if (times.startTime === st) {
+          matchedPNum = pNum;
+          break;
+        }
+      }
+      periodByStartTime.set(st, matchedPNum || idx + 1);
+    });
+
+    const normalizedRows = rows.map((r) => {
+      let pNum = Number(r.periodNumber) || 0;
+      if (!pNum && r.startTime) {
+        pNum = periodByStartTime.get(r.startTime) || 0;
+      }
+      return {
+        ...r,
+        periodNumber: pNum || r.periodNumber || 1,
+        section: sectionOf(r.section),
+        departmentId: r.departmentId || SINGLE_DEPARTMENT.departmentId,
+      };
+    });
+
+    const sorted = [...normalizedRows].sort(
       (a, b) => dayIndex(a.day) - dayIndex(b.day) || timeToMinutes(a.startTime) - timeToMinutes(b.startTime)
     );
 
@@ -100,8 +140,8 @@ router.get(
       const n = Number(r.periodNumber) || 0;
       if (!n) return;
       const current = periodMap.get(n) || { periodNumber: n, startTime: r.startTime, endTime: r.endTime };
-      if (timeToMinutes(r.startTime) < timeToMinutes(current.startTime)) current.startTime = r.startTime;
-      if (timeToMinutes(r.endTime) > timeToMinutes(current.endTime)) current.endTime = r.endTime;
+      if (r.startTime && (!current.startTime || timeToMinutes(r.startTime) < timeToMinutes(current.startTime))) current.startTime = r.startTime;
+      if (r.endTime && (!current.endTime || timeToMinutes(r.endTime) > timeToMinutes(current.endTime))) current.endTime = r.endTime;
       periodMap.set(n, current);
     });
     const periods = [...periodMap.values()].sort((a, b) => a.periodNumber - b.periodNumber);

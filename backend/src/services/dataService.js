@@ -177,6 +177,8 @@ module.exports = {
   subjects: () => list('subjects'),
   subjectAllocations: () => list('subject_allocations').then((rows) => rows.map(normalizeAllocation)),
   attendance: () => list('attendance'),
+  attendanceSessions: () => list('attendance_sessions'),
+  attendancePdfs: () => list('attendance_pdfs'),
   materials: () => list('materials'),
   assignments: () => list('assignments'),
   assignmentSubmissions: () => list('assignment_submissions'),

@@ -116,6 +116,42 @@ const run = async () => {
   assert.ok(csv.includes('"He said ""hi"""'), 'an embedded quote must be doubled');
   assert.ok(csv.endsWith('\r\n'), 'a CSV export must end with a line break');
 
+  // A spreadsheet-formula prefix copied into a CSV cell must be neutralised so
+  // opening the export cannot execute a formula / injection (OVWASP CSV formula
+  // injection).
+  const riskyCsv = toCsv(['note'], [{ note: '=HYPERLINK("http://evil","x")' }, { note: '+cmd|' }, { note: '-2+3' }, { note: '@SUM(1)' }, { note: '=\t' }]);
+  assert.ok(riskyCsv.includes("'=HYPERLINK(\"\"http://evil\"\",\"\"x\"\")"), 'a leading = must be escaped in CSV exports');
+  assert.ok(riskyCsv.includes("'+cmd|"), 'a leading + must be escaped in CSV exports');
+  assert.ok(riskyCsv.includes("'-2+3"), 'a leading - must be escaped in CSV exports');
+  assert.ok(riskyCsv.includes("'@SUM(1)"), 'a leading @ must be escaped in CSV exports');
+  assert.ok(riskyCsv.includes("'=\t"), 'a leading tab must be escaped in CSV exports');
+
+  // ---------------------------------------------------- student <- profile link
+  // The auth middleware and profile resolvers are allowed to locate a student
+  // by their StudentId / registerNumber when the email no longer matches — the
+  // exact case that broke after a student changed their own email.
+  const { findStudentProfile, resolveLinkedProfile } = require('../src/utils/profileLink');
+  const students = [
+    { studentId: 'STU-42', registerNumber: 'CS21-041', email: 'asha.old@example.com', name: 'Asha' },
+    { studentId: 'STU-9', registerNumber: 'CS21-009', email: 'kishore@example.com', name: 'Kishore' },
+  ];
+  const ashaNewEmail = findStudentProfile(students, { role: 'student', email: 'asha.new@example.com', studentId: 'STU-42', registerNumber: 'CS21-041' });
+  assert.ok(ashaNewEmail && ashaNewEmail.studentId === 'STU-42', 'a student is found by studentId when the email has changed');
+  const foundByRegister = findStudentProfile(students, { role: 'student', email: 'unknown@example.com', studentId: '', registerNumber: 'CS21-009' });
+  assert.ok(foundByRegister && foundByRegister.studentId === 'STU-9', 'a student is found by register number when the email is absent');
+  const unknown = findStudentProfile(students, { role: 'student', email: 'unknown@example.com', studentId: '', registerNumber: 'CS21-000' });
+  assert.ok(!unknown, 'no student profile is returned when nothing matches');
+  assert.strictEqual(
+    resolveLinkedProfile('student', { students }, { email: 'asha.new@example.com', studentId: 'STU-42' }).row.studentId,
+    'STU-42',
+    'the self-service profile mirror resolves by studentId'
+  );
+  assert.strictEqual(
+    resolveLinkedProfile('faculty', { faculty: [{ facultyId: 'FAC-1', email: 't@example.com' }] }, { email: 't@example.com' }).row.facultyId,
+    'FAC-1',
+    'faculty profile mirror resolves by email'
+  );
+
   const { visibleTo } = require('../src/routes/materials');
   const student = { role: 'student', profile: { semester: 3 } };
   assert.ok(visibleTo({ semester: 3, visibility: 'all' }, student, { semester: 3 }), 'a student sees their own semester');

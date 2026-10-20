@@ -69,6 +69,14 @@ const authenticateUser = async (req, res, next) => {
       departmentId: role === 'admin' ? '' : SINGLE_DEPARTMENT.departmentId,
       departmentName: role === 'admin' ? '' : SINGLE_DEPARTMENT.departmentName,
       status: user.status || 'active',
+      // Link fields kept on the Users row (Users.studentId / facultyId / hodId).
+      // They let a profile row be resolved by its primary key instead of only by
+      // email, so a student who changes their own email does not detach the
+      // account from its Students record (see utils/profileLink.js).
+      studentId: user.studentId || '',
+      facultyId: user.facultyId || '',
+      hodId: user.hodId || '',
+      registerNumber: user.registerNumber || '',
       // NOTE: `req.user.profile` is intentionally NOT the Users sheet row here.
       // Several student-scoped routes (crudFactory#applyStudentScope, the
       // materials/assignments extra-filters) treat `req.user.profile` as the

@@ -27,16 +27,22 @@ const REPORTS = {
   assignments: { label: 'Assignments', columns: ['title', 'subjectCode', 'subjectName', 'semester', 'assignedDate', 'dueDate'], sort: bySemesterThenCode },
   attendance: { label: 'Attendance', columns: ['date', 'registerNumber', 'studentName', 'subjectCode', 'subjectName', 'semester', 'status', 'facultyName'], sort: (a, b) => String(a.date || '').localeCompare(String(b.date || '')) || byRegisterNumber(a, b) },
   marks: { label: 'Marks', columns: ['registerNumber', 'studentName', 'subjectCode', 'semester', 'internalMark', 'examMark', 'assignmentMark'], sort: byRegisterNumber },
-  timetable: { label: 'Timetable', columns: ['day', 'startTime', 'endTime', 'subjectCode', 'subjectName', 'semester', 'room'], sort: (a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')) },
+  timetable: { label: 'Timetable', columns: ['day', 'startTime', 'endTime', 'subjectCode', 'subjectName', 'semester'], sort: (a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')) },
   exams: { label: 'Exams', columns: ['examName', 'examType', 'subjectCode', 'semester', 'date', 'startTime', 'endTime', 'room'], sort: (a, b) => String(a.date || '').localeCompare(String(b.date || '')) },
 };
 
 const DATE_BEARING = new Set(['attendance', 'assignments', 'exams']);
 
-/** Cell escaping + a BOM, so the download is valid for Excel and Google Sheets. */
+/**
+ * Cell escaping + a BOM, so the download is valid for Excel and Google Sheets.
+ * Cells that begin with a spreadsheet formula character are neutralised with a
+ * leading apostrophe to prevent CSV formula / injection attacks (the exported
+ * value is untouched when the file is opened only as text).
+ */
 const toCsv = (columns, rows) => {
   const escape = (value) => {
-    const text = value === null || value === undefined ? '' : String(value);
+    let text = value === null || value === undefined ? '' : String(value);
+    if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
     return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
   const lines = [columns.join(',')];

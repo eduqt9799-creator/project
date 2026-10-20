@@ -5,6 +5,7 @@ const { requireRole, actorOf } = require('../middleware/auth');
 const { asyncHandler, badRequest, forbidden, notFound } = require('../middleware/error');
 const { validate, SPECS } = require('../utils/validate');
 const { SINGLE_DEPARTMENT } = require('../config/department');
+const { findStudentProfile } = require('../utils/profileLink');
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -25,7 +26,7 @@ router.get(
 
     if (role === 'student') {
       const students = await dataService.students();
-      const me = students.find((s) => String(s.email || '').toLowerCase() === String(req.user.email).toLowerCase());
+      const me = findStudentProfile(students, req.user);
       const semester = me ? Number(me.semester) : null;
       rows = rows.filter((r) => visibleToStudent(r, req.user, semester));
     } else if (role === 'faculty' || role === 'hod') {

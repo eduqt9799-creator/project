@@ -41,8 +41,8 @@ var SINGLE_DEPARTMENT = {
 /** Every table whose rows carry departmentId/departmentName columns. */
 var DEPARTMENT_OWNED_TABLES = [
   'Students', 'Users', 'Faculty', 'HODs', 'Subjects', 'Attendance',
-  'SubjectAllocations', 'Materials', 'Assignments', 'AssignmentSubmissions',
-  'Marks', 'Timetable', 'Exams', 'Announcements',
+  'AttendanceSessions', 'SubjectAllocations', 'Materials', 'Assignments',
+  'AssignmentSubmissions', 'Marks', 'Timetable', 'Exams', 'Announcements',
 ];
 
 // ------------------------------------------------------------------ schema
@@ -50,7 +50,7 @@ var DEPARTMENT_OWNED_TABLES = [
 var SCHEMA = {
   Students: [
     'studentId', 'registerNumber', 'name', 'email', 'phone', 'semester',
-    'departmentId', 'departmentName', 'batch', 'status', 'createdAt', 'updatedAt',
+    'departmentId', 'departmentName', 'batch', 'section', 'status', 'createdAt', 'updatedAt',
   ],
   Users: [
     'userId', 'name', 'email', 'role', 'departmentId', 'departmentName',
@@ -74,12 +74,25 @@ var SCHEMA = {
     'attendanceId', 'date', 'registerNumber', 'studentName', 'studentId',
     'subjectCode', 'subjectName', 'semester', 'departmentId', 'departmentName',
     'status', 'facultyId', 'facultyName', 'createdAt', 'updatedAt',
-    'updatedBy', 'updatedByRole',
+    'updatedBy', 'updatedByRole', 'attendanceSessionId', 'section',
+    'periodNumber', 'startTime', 'endTime', 'markedAt',
+  ],
+  AttendanceSessions: [
+    'sessionId', 'departmentId', 'departmentName', 'date', 'semester', 'section',
+    'subjectCode', 'subjectName', 'periodNumber', 'startTime', 'endTime',
+    'facultyId', 'facultyName', 'totalStudents', 'presentCount', 'absentCount',
+    'odCount', 'percentage', 'verifiedAt', 'verifiedBy', 'verifiedByName',
+    'createdAt', 'updatedAt', 'updatedBy',
+  ],
+  AttendancePdfs: [
+    'pdfId', 'attendanceSessionId', 'fileName', 'fileId', 'version',
+    'sourceUpdatedAt', 'subjectCode', 'date', 'periodNumber', 'semester',
+    'section', 'generatedBy', 'generatedByName', 'generatedAt',
   ],
   SubjectAllocations: [
     'allocationId', 'departmentId', 'departmentName', 'semester', 'subjectCode',
     'subjectName', 'facultyId', 'facultyName', 'assignedDate', 'assignedBy',
-    'note', 'status', 'createdAt', 'updatedAt',
+    'note', 'status', 'createdAt', 'updatedAt', 'section',
   ],
   Materials: [
     'materialId', 'title', 'description', 'subjectCode', 'subjectName', 'semester',
@@ -105,8 +118,8 @@ var SCHEMA = {
   ],
   Timetable: [
     'timetableId', 'day', 'startTime', 'endTime', 'subjectCode', 'subjectName',
-    'semester', 'room', 'facultyName', 'departmentId', 'departmentName',
-    'createdAt', 'updatedAt',
+    'semester', 'facultyName', 'departmentId', 'departmentName',
+    'createdAt', 'updatedAt', 'section', 'periodNumber', 'facultyId', 'updatedBy',
   ],
   Exams: [
     'examId', 'examName', 'examType', 'subjectCode', 'subjectName', 'semester',
@@ -136,6 +149,8 @@ var PK = {
   HODs: 'hodId',
   Subjects: 'subjectId',
   Attendance: 'attendanceId',
+  AttendanceSessions: 'sessionId',
+  AttendancePdfs: 'pdfId',
   SubjectAllocations: 'allocationId',
   Materials: 'materialId',
   Assignments: 'assignmentId',
@@ -156,6 +171,8 @@ var ID_PREFIX = {
   HODs: 'HOD',
   Subjects: 'SUB',
   Attendance: 'ATT',
+  AttendanceSessions: 'ATS',
+  AttendancePdfs: 'PDF',
   SubjectAllocations: 'ALC',
   Materials: 'MAT',
   Assignments: 'ASG',
@@ -194,6 +211,10 @@ var TABLE_BY_RESOURCE = {
   subject_allocation: 'SubjectAllocations',
   subject_allocations: 'SubjectAllocations',
   attendance: 'Attendance',
+  attendance_session: 'AttendanceSessions',
+  attendance_sessions: 'AttendanceSessions',
+  attendance_pdf: 'AttendancePdfs',
+  attendance_pdfs: 'AttendancePdfs',
   material: 'Materials',
   materials: 'Materials',
   assignment: 'Assignments',
@@ -220,6 +241,7 @@ var DEPARTMENT_FIELD = {
   HODs: 'departmentId',
   Subjects: 'departmentId',
   Attendance: 'departmentId',
+  AttendanceSessions: 'departmentId',
   SubjectAllocations: 'departmentId',
   Materials: 'departmentId',
   Assignments: 'departmentId',
@@ -336,7 +358,16 @@ function readSheet_(table) {
     var row = {};
     for (var c = 0; c < cols.length; c += 1) {
       if (!cols[c]) continue;
-      row[cols[c]] = normalizeCell_(values[r][c]);
+      var cell = values[r][c];
+      // A TIME cell reads back as a Date on the 1899-12-30 epoch; toISOString()
+      // stamps it with that century's historical timezone offset and mangles the
+      // wall clock (09:00 becomes 1899-12-30T03:38:50Z for Asia/Kolkata's LMT).
+      // Every consumer of startTime/endTime expects plain "HH:MM".
+      if (cell instanceof Date && (cols[c] === 'startTime' || cols[c] === 'endTime')) {
+        row[cols[c]] = Utilities.formatDate(cell, Session.getScriptTimeZone(), 'HH:mm');
+      } else {
+        row[cols[c]] = normalizeCell_(cell);
+      }
     }
     for (var d = 0; d < declared.length; d += 1) {
       if (!(declared[d] in row)) row[declared[d]] = '';
@@ -901,6 +932,730 @@ function setupSingleDepartment() {
   return JSON.stringify(ensureSingleDepartment_());
 }
 
+// ------------------------------------------------- attendance + timetable
+
+/**
+ * Concurrency guard. A period's attendance and a timetable cell are read-modify-
+ * write operations, so two simultaneous saves would otherwise interleave and
+ * leave the session totals (or a conflict check) computed from stale rows.
+ */
+function withLock_(fn) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+  } catch (error) {
+    throw new Error('Another save is in progress. Wait a moment and try again.');
+  }
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function timeToMinutes_(value) {
+  var parts = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(value || '').trim());
+  if (!parts) return NaN;
+  return Number(parts[1]) * 60 + Number(parts[2]);
+}
+
+function sectionOf_(value) {
+  var section = String(value === null || value === undefined ? '' : value).trim().toUpperCase();
+  return section || 'A';
+}
+
+function periodNumber_(value) {
+  var n = Number(value);
+  return Number.isFinite(n) && n >= 1 && n <= 20 ? Math.floor(n) : '';
+}
+
+function round2_(n) {
+  return Math.round(n * 100) / 100;
+}
+
+/** Live totals for one session, recomputed from its Attendance rows. */
+function sessionTotals_(sessionId) {
+  var rows = readSheet_('Attendance').filter(function (r) {
+    return String(r.attendanceSessionId || '').trim() === String(sessionId).trim();
+  });
+  var present = 0;
+  var absent = 0;
+  var od = 0;
+  rows.forEach(function (r) {
+    var status = String(r.status || '').toLowerCase();
+    if (status === 'present') present += 1;
+    else if (status === 'absent') absent += 1;
+    else if (status === 'on_duty') od += 1;
+  });
+  // OD students attended, but the percentage stays present / (present + absent)
+  // so an approved duty never inflates or deflates the attendance ratio.
+  var graded = present + absent;
+  return {
+    totalStudents: rows.length,
+    presentCount: present,
+    absentCount: absent,
+    odCount: od,
+    percentage: graded ? round2_((present / graded) * 100) : 0,
+  };
+}
+
+function findSessionByUniqueKey_(filters) {
+  var departmentId = String(filters.departmentId || '').trim();
+  var date = String(filters.date || '').trim();
+  var semester = String(Number(filters.semester) || '');
+  var section = sectionOf_(filters.section);
+  var subjectCode = String(filters.subjectCode || '').trim().toUpperCase();
+  var period = String(periodNumber_(filters.periodNumber));
+  return readSheet_('AttendanceSessions').filter(function (row) {
+    return String(row.departmentId || '').trim() === departmentId &&
+      String(row.date || '').trim() === date &&
+      String(Number(row.semester) || '') === semester &&
+      sectionOf_(row.section) === section &&
+      String(row.subjectCode || '').trim().toUpperCase() === subjectCode &&
+      String(periodNumber_(row.periodNumber)) === period;
+  })[0] || null;
+}
+
+function findSessionById_(sessionId) {
+  return readSheet_('AttendanceSessions').filter(function (row) {
+    return String(row.sessionId || '').trim() === String(sessionId || '').trim();
+  })[0] || null;
+}
+
+function findPdfForSession_(sessionId) {
+  return readSheet_('AttendancePdfs').filter(function (row) {
+    return String(row.attendanceSessionId || '').trim() === String(sessionId || '').trim();
+  })[0] || null;
+}
+
+/**
+ * save_attendance_session — create or reopen the attendance of ONE period.
+ *
+ * A session is uniquely identified by department + date + semester + section +
+ * subject + period. When one already exists the same rows are updated in place
+ * (never duplicated), and body.override must be true — the same audited-reopen
+ * policy the legacy save_attendance path follows.
+ */
+function saveAttendanceSession_(body, actor) {
+  var header = body.record || {};
+  var entries = Array.isArray(body.records) ? body.records : [];
+  if (!entries.length) throw new Error('No student attendance rows were supplied.');
+
+  assertDepartment_('AttendanceSessions', header, null, actor);
+
+  var now = nowIso_();
+  var section = sectionOf_(header.section);
+  var period = periodNumber_(header.periodNumber);
+  if (period === '') throw new Error('A valid period number (1-20) is required.');
+  var start = String(header.startTime || '').trim();
+  var end = String(header.endTime || '').trim();
+  if (start && end && !(timeToMinutes_(end) > timeToMinutes_(start))) {
+    throw new Error('Period end time must be later than the start time.');
+  }
+
+  var existingSession = findSessionByUniqueKey_(header);
+  if (existingSession && !body.override) {
+    throw new Error(
+      'Attendance for this subject, section and period on ' + String(header.date) +
+      ' already exists. Resubmit with override to reopen it.'
+    );
+  }
+
+  // Rows marked before sessions existed (or by the legacy path) carry no
+  // attendanceSessionId. They are adopted into this session instead of being
+  // duplicated: a student must never end up with two rows for one class.
+  var entryReg = {};
+  entries.forEach(function (entry) {
+    entryReg[String(entry.registerNumber || '').trim().toUpperCase()] = true;
+  });
+  var adoption = readSheet_('Attendance').filter(function (r) {
+    if (!entryReg[String(r.registerNumber || '').trim().toUpperCase()]) return false;
+    if (String(r.date || '').trim() !== String(header.date || '').trim()) return false;
+    if (String(r.subjectCode || '').trim().toUpperCase() !== String(header.subjectCode || '').trim().toUpperCase()) return false;
+    if (Number(r.semester) !== Number(header.semester)) return false;
+    if (String(header.departmentId || '').trim() && String(r.departmentId || '').trim() !== String(header.departmentId || '').trim()) return false;
+    var rowSession = String(r.attendanceSessionId || '').trim();
+    // Rows from a different period's session on the same day stay untouched.
+    if (rowSession && (!existingSession || rowSession !== existingSession.sessionId)) return false;
+    return true;
+  });
+  if (!existingSession && adoption.length && !body.override) {
+    throw new Error(
+      'Attendance for ' + adoption.length + ' student(s) already exists for this subject on ' +
+      String(header.date) + ' (marked without a period). Resubmit with override to move it ' +
+      'into this session.'
+    );
+  }
+  var adoptedByReg = {};
+  adoption.forEach(function (r) {
+    adoptedByReg[String(r.registerNumber || '').trim().toUpperCase()] = r;
+  });
+
+  var sessionId = existingSession ? existingSession.sessionId : newId_('AttendanceSessions');
+  var sessionPatch = {
+    sessionId: sessionId,
+    departmentId: String(header.departmentId || '').trim(),
+    departmentName: String(header.departmentName || '').trim(),
+    date: String(header.date || '').trim(),
+    semester: Number(header.semester),
+    section: section,
+    subjectCode: String(header.subjectCode || '').trim().toUpperCase(),
+    subjectName: String(header.subjectName || '').trim(),
+    periodNumber: period,
+    startTime: start,
+    endTime: end,
+    facultyId: String(header.facultyId || '').trim(),
+    facultyName: String(header.facultyName || '').trim(),
+    updatedBy: String((actor && actor.userId) || ''),
+    updatedAt: now,
+  };
+
+  var session;
+  if (existingSession) {
+    session = updateRow_('AttendanceSessions', sessionId, sessionPatch);
+  } else {
+    sessionPatch.createdAt = now;
+    session = createRows_('AttendanceSessions', [sessionPatch])[0];
+  }
+
+  var saved = entries.map(function (entry) {
+    var reg = String(entry.registerNumber || '').trim().toUpperCase();
+    var patch = {
+      attendanceSessionId: sessionId,
+      date: sessionPatch.date,
+      registerNumber: String(entry.registerNumber || '').trim(),
+      studentName: String(entry.studentName || '').trim(),
+      studentId: String(entry.studentId || '').trim(),
+      subjectCode: sessionPatch.subjectCode,
+      subjectName: sessionPatch.subjectName,
+      semester: sessionPatch.semester,
+      section: section,
+      periodNumber: period,
+      startTime: start,
+      endTime: end,
+      departmentId: sessionPatch.departmentId,
+      departmentName: sessionPatch.departmentName,
+      status: String(entry.status || '').toLowerCase(),
+      facultyId: sessionPatch.facultyId,
+      facultyName: sessionPatch.facultyName,
+      updatedAt: now,
+      updatedBy: sessionPatch.updatedBy,
+      updatedByRole: String((actor && actor.role) || ''),
+    };
+    var adopted = adoptedByReg[reg];
+    if (adopted) {
+      // Legacy rows predate the markedAt column; backfill it once.
+      if (!adopted.markedAt) patch.markedAt = now;
+      return updateRow_('Attendance', adopted.attendanceId, patch);
+    }
+    patch.markedAt = now;
+    return createRows_('Attendance', [patch])[0];
+  });
+
+  var totals = sessionTotals_(sessionId);
+  session = updateRow_('AttendanceSessions', sessionId, totals) || session;
+  Object.keys(totals).forEach(function (key) { session[key] = totals[key]; });
+  session.attendanceSessionId = sessionId;
+  notifyAttendanceStudents_(saved);
+  return { session: session, records: saved, reopened: Boolean(existingSession) };
+}
+
+/** HTML entity escape so a student name can never break the PDF layout. */
+function escapeHtml_(value) {
+  return String(value === null || value === undefined ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+var PDF_ROWS_PER_PAGE = 26;
+
+/**
+ * A4 attendance register. Rows are chunked into fixed-size pages so the table
+ * header, the page number ("Page x of y") and the signature block are exact —
+ * the Apps Script HTML->PDF converter ignores CSS paged media, so a single long
+ * table would lose both.
+ */
+function buildAttendancePdfHtml_(session, records, generatedAt) {
+  var totals = sessionTotals_(session.sessionId);
+  var pages = [];
+  for (var i = 0; i < records.length; i += PDF_ROWS_PER_PAGE) {
+    pages.push(records.slice(i, i + PDF_ROWS_PER_PAGE));
+  }
+  if (!pages.length) pages.push([]);
+
+  // Latest marking time across the register rows, shown so the printed PDF
+  // proves when the attendance was actually taken.
+  var markedAt = '';
+  (records || []).forEach(function (r) {
+    var value = String(r.markedAt || '');
+    if (value > markedAt) markedAt = value;
+  });
+  var markedAtLabel = markedAt ? markedAt.replace('T', ' ').replace(/\.\d+Z?$/, '').replace('Z', '') + ' IST' : '-';
+
+  var statusLabel = { present: 'Present', absent: 'Absent', on_duty: 'On Duty' };
+  var meta = '' +
+    '<table class="meta">' +
+    '<tr>' +
+    '<td><span class="label">Date</span><span class="value">' + escapeHtml_(session.date) + '</span></td>' +
+    '<td><span class="label">Semester</span><span class="value">' + escapeHtml_(session.semester) + '</span></td>' +
+    '<td><span class="label">Section</span><span class="value">' + escapeHtml_(sectionOf_(session.section)) + '</span></td>' +
+    '<td><span class="label">Period</span><span class="value">' + escapeHtml_(session.periodNumber) +
+    (session.startTime && session.endTime
+      ? ' (' + escapeHtml_(session.startTime) + ' - ' + escapeHtml_(session.endTime) + ')'
+      : '') +
+    '</span></td>' +
+    '<td><span class="label">Marked At</span><span class="value">' + escapeHtml_(markedAtLabel) + '</span></td>' +
+    '</tr>' +
+    '<tr>' +
+    '<td colspan="2"><span class="label">Subject</span><span class="value">' +
+    escapeHtml_(session.subjectCode) + ' - ' + escapeHtml_(session.subjectName) + '</span></td>' +
+    '<td colspan="3"><span class="label">Faculty</span><span class="value">' +
+    escapeHtml_(session.facultyName || '-') + '</span></td>' +
+    '</tr>' +
+    '</table>';
+
+  var body = pages.map(function (rows, pageIndex) {
+    var isLast = pageIndex === pages.length - 1;
+    var rowsHtml = rows.map(function (r, idx) {
+      return '<tr>' +
+        '<td class="num">' + (pageIndex * PDF_ROWS_PER_PAGE + idx + 1) + '</td>' +
+        '<td class="mono">' + escapeHtml_(r.registerNumber) + '</td>' +
+        '<td>' + escapeHtml_(r.studentName) + '</td>' +
+        '<td class="status ' + escapeHtml_(String(r.status || '').toLowerCase()) + '">' +
+        escapeHtml_(statusLabel[String(r.status || '').toLowerCase()] || r.status || '-') +
+        '</td>' +
+        '</tr>';
+    }).join('');
+
+    var summaryHtml = isLast
+      ? '<table class="summary">' +
+        '<tr>' +
+        '<td><span class="label">Total students</span><span class="value">' + totals.totalStudents + '</span></td>' +
+        '<td><span class="label">Present</span><span class="value">' + totals.presentCount + '</span></td>' +
+        '<td><span class="label">Absent</span><span class="value">' + totals.absentCount + '</span></td>' +
+        '<td><span class="label">On Duty</span><span class="value">' + totals.odCount + '</span></td>' +
+        '<td><span class="label">Attendance %</span><span class="value">' + totals.percentage + '%</span></td>' +
+        '</tr>' +
+        '</table>' +
+        '<table class="signatures"><tr>' +
+        '<td><div class="sign-line"></div>Faculty Signature</td>' +
+        '<td><div class="sign-line"></div>HOD Verification &amp; Signature</td>' +
+        '</tr></table>'
+      : '';
+
+    return '<div class="page">' +
+      '<div class="page-header">' +
+      '<div class="college">HINDUSTHAN</div>' +
+      '<div class="department">Department of ' + escapeHtml_(session.departmentName || 'Computer Science and Engineering') +
+      ' (' + escapeHtml_(session.departmentId || 'CS01') + ')</div>' +
+      '<div class="title">Daily Attendance Register</div>' +
+      '</div>' +
+      meta +
+      '<table class="register">' +
+      '<thead><tr><th>#</th><th>Register Number</th><th>Student Name</th><th>Status</th></tr></thead>' +
+      '<tbody>' + rowsHtml + '</tbody>' +
+      '</table>' +
+      summaryHtml +
+      '<div class="page-footer">' +
+      '<span>Generated: ' + escapeHtml_(generatedAt) + '</span>' +
+      '<span>Page ' + (pageIndex + 1) + ' of ' + pages.length + '</span>' +
+      '</div>' +
+      '</div>';
+  }).join('');
+
+  return '<!DOCTYPE html><html><head><meta charset="utf-8"><style>' +
+    '@page { size: A4; margin: 14mm 12mm; }' +
+    'body { font-family: Helvetica, Arial, sans-serif; color: #111; margin: 0; }' +
+    '.page { page-break-after: always; }' +
+    '.page:last-child { page-break-after: avoid; }' +
+    '.page-header { text-align: center; border-bottom: 2px solid #111; padding-bottom: 8px; margin-bottom: 10px; }' +
+    '.college { font-size: 20px; font-weight: bold; letter-spacing: 2px; }' +
+    '.department { font-size: 12px; margin-top: 2px; }' +
+    '.title { font-size: 14px; font-weight: bold; margin-top: 6px; }' +
+    'table.meta, table.summary, table.register, table.signatures { width: 100%; border-collapse: collapse; }' +
+    'table.meta td { padding: 3px 6px; vertical-align: top; }' +
+    '.label { display: inline-block; font-size: 9px; text-transform: uppercase; color: #555; margin-right: 6px; }' +
+    '.value { font-size: 11px; font-weight: bold; }' +
+    'table.register { margin-top: 8px; }' +
+    'table.register th, table.register td { border: 1px solid #444; padding: 5px 8px; font-size: 11px; text-align: left; }' +
+    'table.register thead th { background: #eee; font-weight: bold; }' +
+    '.mono { font-family: Courier, monospace; }' +
+    '.num { width: 34px; text-align: center; }' +
+    '.status { text-align: center; }' +
+    '.status.absent { font-weight: bold; }' +
+    'table.summary { margin-top: 12px; }' +
+    'table.summary td { border: 1px solid #444; padding: 5px 8px; text-align: center; }' +
+    'table.signatures { margin-top: 34px; }' +
+    'table.signatures td { width: 50%; font-size: 10px; text-align: center; padding-top: 26px; }' +
+    '.sign-line { border-top: 1px solid #111; margin: 0 28px 4px; }' +
+    '.page-footer { display: flex; justify-content: space-between; font-size: 9px; color: #555; margin-top: 10px; border-top: 1px solid #ccc; padding-top: 4px; }' +
+    '</style></head><body>' + body + '</body></html>';
+}
+
+/** Private Drive folder for generated PDFs; created once and cached. */
+function getPdfFolder_() {
+  var configured = setting_('ATTENDANCE_PDF_FOLDER_ID');
+  if (configured) return DriveApp.getFolderById(configured);
+
+  var cached = props_().getProperty('ATTENDANCE_PDF_FOLDER_ID');
+  if (cached) {
+    try {
+      return DriveApp.getFolderById(cached);
+    } catch (error) {
+      // The folder was deleted; fall through and recreate it.
+    }
+  }
+
+  var folder;
+  var matches = DriveApp.getFoldersByName('ERP Attendance PDFs');
+  if (matches.hasNext()) {
+    folder = matches.next();
+  } else {
+    folder = DriveApp.createFolder('ERP Attendance PDFs');
+  }
+  // The folder stays private: only the script owner (and the backend that calls
+  // this bridge after its own role checks) can ever reach the files.
+  props_().setProperty('ATTENDANCE_PDF_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+function attendancePdfFileName_(session) {
+  var dept = String(session.departmentId || 'CS01').trim().toUpperCase();
+  var sem = 'SEM-' + String(session.semester).padStart(2, '0');
+  var sub = 'SUB-' + String(session.subjectCode || '').trim().toUpperCase();
+  var period = 'PERIOD-' + String(session.periodNumber).padStart(2, '0');
+  return dept + '_' + String(session.date) + '_' + sem + '_' + sub + '_' + period + '.pdf';
+}
+
+/**
+ * generate_attendance_pdf — render, store, and record one session's register.
+ *
+ * Reuses the existing Drive file when the session has not changed since the
+ * last generation; otherwise regenerates and bumps the version. A Drive failure
+ * throws a readable error and never touches the saved attendance rows.
+ */
+function generateAttendancePdf_(body, actor) {
+  var sessionId = String(body.attendanceSessionId || '').trim();
+  if (!sessionId) throw new Error('attendanceSessionId is required.');
+
+  var session = findSessionById_(sessionId);
+  if (!session) throw new Error('No attendance session with id ' + sessionId + '.');
+  assertDepartment_('AttendanceSessions', session, sessionId, actor);
+
+  var records = readSheet_('Attendance').filter(function (r) {
+    return String(r.attendanceSessionId || '').trim() === sessionId;
+  }).sort(function (a, b) {
+    return String(a.registerNumber || '').localeCompare(String(b.registerNumber || ''));
+  });
+  if (!records.length) throw new Error('This attendance session has no student rows to print.');
+
+  var existingPdf = findPdfForSession_(sessionId);
+  var sessionUpdated = String(session.updatedAt || session.createdAt || '');
+  if (existingPdf && String(existingPdf.sourceUpdatedAt || '') === sessionUpdated) {
+    existingPdf.reused = true;
+    return existingPdf;
+  }
+
+  var generatedAt = nowIso_();
+  var html = buildAttendancePdfHtml_(session, records, generatedAt);
+  var blob;
+  try {
+    blob = Utilities.newBlob(html, 'text/html', 'attendance.html').getAs(MimeType.PDF);
+  } catch (error) {
+    throw new Error('The attendance PDF could not be rendered: ' + error.message);
+  }
+
+  var fileName = attendancePdfFileName_(session);
+  var folder;
+  try {
+    folder = getPdfFolder_();
+  } catch (error) {
+    throw new Error('The attendance PDF folder is not available: ' + error.message);
+  }
+
+  var file;
+  try {
+    file = folder.createFile(blob.setName(fileName));
+  } catch (error) {
+    throw new Error('The attendance PDF could not be stored in Drive: ' + error.message);
+  }
+  // The previous version is trashed, not left behind: one live file per session.
+  if (existingPdf && existingPdf.fileId) {
+    try {
+      DriveApp.getFileById(existingPdf.fileId).setTrashed(true);
+    } catch (missing) {
+      // The old file was already removed manually; nothing to clean up.
+    }
+  }
+
+  var patch = {
+    attendanceSessionId: sessionId,
+    fileName: fileName,
+    fileId: file.getId(),
+    version: Number(existingPdf ? Number(existingPdf.version || 0) + 1 : 1),
+    sourceUpdatedAt: sessionUpdated,
+    subjectCode: session.subjectCode,
+    date: session.date,
+    periodNumber: session.periodNumber,
+    semester: session.semester,
+    section: sectionOf_(session.section),
+    generatedBy: String((actor && actor.userId) || ''),
+    generatedByName: String(body.generatedByName || (actor && actor.name) || ''),
+    generatedAt: generatedAt,
+  };
+
+  var saved;
+  if (existingPdf) {
+    saved = updateRow_('AttendancePdfs', existingPdf.pdfId, patch) || patch;
+    saved.pdfId = existingPdf.pdfId;
+  } else {
+    saved = createRows_('AttendancePdfs', [patch])[0];
+  }
+  saved.reused = false;
+  return saved;
+}
+
+/**
+ * download_attendance_pdf — stream the stored file as base64 so the backend can
+ * serve it as application/pdf. The Drive file itself is never shared publicly.
+ */
+function downloadAttendancePdf_(body, actor) {
+  var sessionId = String(body.attendanceSessionId || '').trim();
+  var session = findSessionById_(sessionId);
+  if (!session) throw new Error('No attendance session with id ' + sessionId + '.');
+  assertDepartment_('AttendanceSessions', session, sessionId, actor);
+
+  var pdf = findPdfForSession_(sessionId);
+  if (!pdf || !pdf.fileId) throw new Error('No PDF has been generated for this session yet.');
+
+  var file;
+  try {
+    file = DriveApp.getFileById(pdf.fileId);
+  } catch (error) {
+    throw new Error('The stored PDF is no longer reachable in Drive. Generate it again.');
+  }
+  var bytes = file.getBlob().getBytes();
+  return {
+    fileName: pdf.fileName,
+    fileId: pdf.fileId,
+    version: pdf.version,
+    mimeType: 'application/pdf',
+    base64: Utilities.base64Encode(bytes),
+  };
+}
+
+function verifyAttendanceSession_(body, actor) {
+  var sessionId = String(body.attendanceSessionId || '').trim();
+  var session = findSessionById_(sessionId);
+  if (!session) throw new Error('No attendance session with id ' + sessionId + '.');
+  assertDepartment_('AttendanceSessions', session, sessionId, actor);
+  var patch = {
+    verifiedAt: nowIso_(),
+    verifiedBy: String((actor && actor.userId) || ''),
+    verifiedByName: String(body.verifiedByName || (actor && actor.name) || ''),
+  };
+  var updated = updateRow_('AttendanceSessions', sessionId, patch) || session;
+  updated.sessionId = sessionId;
+  return updated;
+}
+
+// ------------------------------------------------------ timetable conflicts
+
+function overlapsTime_(aStart, aEnd, bStart, bEnd) {
+  var as = timeToMinutes_(aStart);
+  var ae = timeToMinutes_(aEnd);
+  var bs = timeToMinutes_(bStart);
+  var be = timeToMinutes_(bEnd);
+  if ([as, ae, bs, be].some(function (n) { return Number.isNaN(n); })) return false;
+  return as < be && bs < ae;
+}
+
+/**
+ * Server-side timetable validation. Every rule the spec requires is enforced
+ * here (the backend re-checks the same rules before calling the bridge, so a
+ * bridge bug alone still cannot create a clash).
+ */
+function timetableConflicts_(entry, excludeId) {
+  var errors = [];
+  var start = String(entry.startTime || '').trim();
+  var end = String(entry.endTime || '').trim();
+  var as = timeToMinutes_(start);
+  var ae = timeToMinutes_(end);
+  if (Number.isNaN(as) || Number.isNaN(ae)) errors.push('Use 24-hour HH:MM for the period times.');
+  else if (ae <= as) errors.push('Period end time must be later than the start time.');
+
+  if (periodNumber_(entry.periodNumber) === '') errors.push('A valid period number (1-20) is required.');
+
+  var day = String(entry.day || '').trim();
+  var departmentId = String(entry.departmentId || '').trim();
+  var semester = Number(entry.semester);
+  var section = sectionOf_(entry.section);
+  var subjectCode = String(entry.subjectCode || '').trim().toUpperCase();
+  var facultyId = String(entry.facultyId || '').trim();
+  var facultyName = String(entry.facultyName || '').trim();
+  var exclude = String(excludeId || '').trim();
+
+  if (subjectCode) {
+    var subject = readSheet_('Subjects').filter(function (s) {
+      return String(s.subjectCode || '').trim().toUpperCase() === subjectCode &&
+        Number(s.semester) === semester &&
+        (!departmentId || String(s.departmentId || '').trim() === departmentId) &&
+        String(s.status || 'active').toLowerCase() === 'active';
+    })[0];
+    if (!subject) errors.push('Subject ' + subjectCode + ' is not offered in semester ' + semester + ' of this department.');
+  }
+
+  if (facultyId) {
+    var facultyRow = readSheet_('Faculty').filter(function (f) {
+      return String(f.facultyId || '').trim() === facultyId;
+    })[0];
+    if (!facultyRow) errors.push('The selected faculty member does not exist.');
+    else if (departmentId && String(facultyRow.departmentId || '').trim() !== departmentId) {
+      errors.push('The selected faculty member belongs to another department.');
+    } else if (String(facultyRow.status || 'active').toLowerCase() !== 'active') {
+      errors.push('The selected faculty member is not active.');
+    }
+
+    if (subjectCode) {
+      var allocated = readSheet_('SubjectAllocations').some(function (a) {
+        return String(a.facultyId || '').trim() === facultyId &&
+          String(a.subjectCode || '').trim().toUpperCase() === subjectCode &&
+          Number(a.semester) === semester &&
+          String(a.status || 'active').toLowerCase() === 'active';
+      });
+      if (!allocated) errors.push('The selected faculty member is not allocated to ' + subjectCode + ' for this semester.');
+    }
+  }
+
+  readSheet_('Timetable').forEach(function (row) {
+    var id = String(row.timetableId || '').trim();
+    if (exclude && id === exclude) return;
+    if (String(row.departmentId || '').trim() !== departmentId) return;
+    if (String(row.day || '').trim() !== day) return;
+    if (!overlapsTime_(start, end, row.startTime, row.endTime)) return;
+
+    var rowFacultyId = String(row.facultyId || '').trim();
+    var rowFacultyName = String(row.facultyName || '').trim();
+    if (facultyId && rowFacultyId && facultyId === rowFacultyId) {
+      errors.push(rowFacultyName + ' is already assigned to ' + String(row.subjectCode || '') +
+        ' on ' + day + ' at ' + row.startTime + '.');
+    } else if (!facultyId && !rowFacultyId && facultyName && facultyName === rowFacultyName) {
+      errors.push(facultyName + ' is already assigned on ' + day + ' at ' + row.startTime + '.');
+    }
+
+    if (sectionOf_(row.section) === section &&
+        Number(row.semester) === semester &&
+        String(periodNumber_(row.periodNumber)) === String(periodNumber_(entry.periodNumber))) {
+      errors.push('Period ' + periodNumber_(entry.periodNumber) + ' on ' + day + ' already has an entry for semester ' +
+        semester + ' section ' + section + ' (' + String(row.subjectCode || '') + '). Clear it first.');
+    }
+  });
+
+  // Preserve order but never repeat the same message.
+  var seen = {};
+  return errors.filter(function (message) {
+    if (seen[message]) return false;
+    seen[message] = true;
+    return true;
+  });
+}
+
+function saveTimetableEntry_(body, actor) {
+  var entry = body.record || {};
+  assertDepartment_('Timetable', entry, null, actor);
+  var errors = timetableConflicts_(entry, null);
+  if (errors.length) throw new Error(errors.join(' '));
+
+  var now = nowIso_();
+  var record = {
+    timetableId: newId_('Timetable'),
+    day: String(entry.day || '').trim(),
+    startTime: String(entry.startTime || '').trim(),
+    endTime: String(entry.endTime || '').trim(),
+    subjectCode: String(entry.subjectCode || '').trim().toUpperCase(),
+    subjectName: String(entry.subjectName || '').trim(),
+    semester: Number(entry.semester),
+    section: sectionOf_(entry.section),
+    periodNumber: periodNumber_(entry.periodNumber),
+    facultyId: String(entry.facultyId || '').trim(),
+    facultyName: String(entry.facultyName || '').trim(),
+    departmentId: String(entry.departmentId || '').trim(),
+    departmentName: String(entry.departmentName || '').trim(),
+    updatedBy: String((actor && actor.userId) || ''),
+    createdAt: now,
+    updatedAt: now,
+  };
+  return createRows_('Timetable', [record])[0];
+}
+
+function updateTimetableEntry_(body, actor) {
+  var id = String(body.id || '').trim();
+  if (!id) throw new Error('timetableId is required.');
+  var existing = readSheet_('Timetable').filter(function (r) {
+    return String(r.timetableId || '').trim() === id;
+  })[0];
+  if (!existing) throw new Error('No timetable entry with id ' + id + '.');
+
+  var entry = {
+    day: body.record.day !== undefined ? body.record.day : existing.day,
+    startTime: body.record.startTime !== undefined ? body.record.startTime : existing.startTime,
+    endTime: body.record.endTime !== undefined ? body.record.endTime : existing.endTime,
+    subjectCode: body.record.subjectCode !== undefined ? body.record.subjectCode : existing.subjectCode,
+    subjectName: body.record.subjectName !== undefined ? body.record.subjectName : existing.subjectName,
+    semester: body.record.semester !== undefined ? body.record.semester : existing.semester,
+    section: body.record.section !== undefined ? body.record.section : existing.section,
+    periodNumber: body.record.periodNumber !== undefined ? body.record.periodNumber : existing.periodNumber,
+    facultyId: body.record.facultyId !== undefined ? body.record.facultyId : existing.facultyId,
+    facultyName: body.record.facultyName !== undefined ? body.record.facultyName : existing.facultyName,
+    departmentId: body.record.departmentId !== undefined ? body.record.departmentId : existing.departmentId,
+  };
+  assertDepartment_('Timetable', entry, id, actor);
+
+  var errors = timetableConflicts_(entry, id);
+  if (errors.length) throw new Error(errors.join(' '));
+
+  var patch = {
+    day: String(entry.day || '').trim(),
+    startTime: String(entry.startTime || '').trim(),
+    endTime: String(entry.endTime || '').trim(),
+    subjectCode: String(entry.subjectCode || '').trim().toUpperCase(),
+    subjectName: String(entry.subjectName || '').trim(),
+    semester: Number(entry.semester),
+    section: sectionOf_(entry.section),
+    periodNumber: periodNumber_(entry.periodNumber),
+    facultyId: String(entry.facultyId || '').trim(),
+    facultyName: String(entry.facultyName || '').trim(),
+    updatedBy: String((actor && actor.userId) || ''),
+    updatedAt: nowIso_(),
+  };
+  var updated = updateRow_('Timetable', id, patch) || {};
+  updated.timetableId = id;
+  return updated;
+}
+
+function deleteTimetableEntry_(body, actor) {
+  var id = String(body.id || '').trim();
+  if (!id) throw new Error('timetableId is required.');
+  assertDepartment_('Timetable', {}, id, actor);
+  var removed = deleteRow_('Timetable', id);
+  if (!removed) throw new Error('No timetable entry with id ' + id + '.');
+  return removed;
+}
+
+function getFacultySubjectAllocations_(body) {
+  var filters = body || {};
+  return readSheet_('SubjectAllocations').filter(function (a) {
+    if (String(a.status || 'active').toLowerCase() !== 'active') return false;
+    if (filters.facultyId && String(a.facultyId || '').trim() !== String(filters.facultyId).trim()) return false;
+    if (filters.semester && Number(a.semester) !== Number(filters.semester)) return false;
+    if (filters.subjectCode && String(a.subjectCode || '').trim().toUpperCase() !== String(filters.subjectCode).trim().toUpperCase()) return false;
+    if (filters.departmentId && String(a.departmentId || '').trim() !== String(filters.departmentId).trim()) return false;
+    return true;
+  });
+}
+
 // ----------------------------------------------------------------- routing
 
 function tableForAction_(action) {
@@ -999,6 +1754,61 @@ function doPost(e) {
       });
       notifyAttendanceStudents_(saved);
       return ok_('Attendance saved for ' + saved.length + ' row(s).', saved);
+    }
+
+    if (action === 'save_attendance_session') {
+      var sessionResult = withLock_(function () {
+        return saveAttendanceSession_(body, actor);
+      });
+      return ok_(sessionResult.reopened
+        ? 'Attendance session reopened and updated for ' + sessionResult.records.length + ' student(s).'
+        : 'Attendance session saved for ' + sessionResult.records.length + ' student(s).',
+        sessionResult);
+    }
+
+    if (action === 'generate_attendance_pdf') {
+      var pdf = withLock_(function () {
+        return generateAttendancePdf_(body, actor);
+      });
+      return ok_(pdf.reused
+        ? 'Existing PDF reused: attendance has not changed since version ' + pdf.version + '.'
+        : 'Attendance PDF generated (version ' + pdf.version + ').', pdf);
+    }
+
+    if (action === 'download_attendance_pdf') {
+      return ok_('Attendance PDF loaded.', downloadAttendancePdf_(body, actor));
+    }
+
+    if (action === 'verify_attendance_session') {
+      return ok_('Attendance session verified.', verifyAttendanceSession_(body, actor));
+    }
+
+    if (action === 'validate_timetable') {
+      var conflicts = timetableConflicts_(body.record || {}, body.excludeId);
+      return ok_(conflicts.length ? 'Conflicts found.' : 'No timetable conflicts.', {
+        valid: conflicts.length === 0,
+        conflicts: conflicts,
+      });
+    }
+
+    if (action === 'save_timetable_entry') {
+      return ok_('Timetable entry saved.', withLock_(function () {
+        return saveTimetableEntry_(body, actor);
+      }));
+    }
+
+    if (action === 'update_timetable_entry') {
+      return ok_('Timetable entry updated.', withLock_(function () {
+        return updateTimetableEntry_(body, actor);
+      }));
+    }
+
+    if (action === 'delete_timetable_entry') {
+      return ok_('Timetable entry deleted.', deleteTimetableEntry_(body, actor));
+    }
+
+    if (action === 'get_faculty_subject_allocations') {
+      return ok_('Subject allocations read.', getFacultySubjectAllocations_(body));
     }
 
     if (action === 'save_assignment_submission') {

@@ -1,3 +1,5 @@
+const { findStudentProfile } = require('./profileLink');
+
 /**
  * Students must only ever see records for their own semester.
  *
@@ -13,12 +15,7 @@ const loadStudentProfile = async (req, dataService) => {
     return req.profile;
   }
   const students = await dataService.students();
-  const profile =
-    students.find(
-      (s) =>
-        String(s.email || '').toLowerCase() === String(req.user.email || '').toLowerCase() ||
-        (req.user.studentId && String(s.studentId) === String(req.user.studentId))
-    ) || null;
+  const profile = findStudentProfile(students, req.user);
   req.profile = profile;
   // Cached on the user object too, because JWT payloads only carry a snapshot
   // of the profile taken at login time.

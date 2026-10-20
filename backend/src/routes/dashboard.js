@@ -7,6 +7,7 @@ const { byRegisterNumber } = require('../utils/naturalSort');
 const { withTotals, MARKS_MAX } = require('./marks');
 const { computeAssignmentStatus } = require('../services/assignmentStatus');
 const { SINGLE_DEPARTMENT } = require('../config/department');
+const { findStudentProfile } = require('../utils/profileLink');
 
 const countBy = (rows) => rows.length;
 
@@ -122,7 +123,7 @@ router.get(
 
     // ------------------------------------------------------ student dashboard
     if (role === 'student') {
-      const me = students.find((s) => String(s.email || '').toLowerCase() === String(req.user.email).toLowerCase());
+      const me = findStudentProfile(students, req.user);
       if (!me) return res.json({ success: true, message: 'Operation successful', data: { role, profile: null, empty: true } });
       const registerNumber = String(me.registerNumber).toUpperCase();
       const myAttendance = dAttendance.filter((a) => String(a.registerNumber).toUpperCase() === registerNumber);

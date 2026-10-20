@@ -66,6 +66,44 @@ const unwrap = (response) => ({
   raw: response.data,
 });
 
+/**
+ * Streams any authenticated GET endpoint straight to a browser download.
+ *
+ * Uses fetch + a Blob instead of axios so the browser's own download UI is used.
+ * A blob is also required because the response carries a Content-Disposition
+ * header (CSV reports also add a UTF-8 BOM for Excel), which axios would treat
+ * as a normal payload.
+ */
+const downloadFromUrl = async (endpoint, fallbackFileName) => {
+  const token = tokenStore.get();
+  const response = await fetch(endpoint, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+
+  if (!response.ok) {
+    let message = 'The file could not be downloaded.';
+    try {
+      const body = await response.json();
+      message = body.message || message;
+    } catch {
+      // Non-JSON error body (e.g. a gateway page); keep the default message.
+    }
+    throw new ApiError(message, response.status, null);
+  }
+
+  const blob = await response.blob();
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const fileName = match ? match[1] : fallbackFileName;
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = fileName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
+  return { fileName };
+};
+
 export const http = {
   get: (url, params) => api.get(url, { params }).then(unwrap),
   post: (url, body) => api.post(url, body).then(unwrap),
@@ -124,7 +162,18 @@ export const materialsApi = {
   mine: (params) => http.get('/materials/mine', params),
   teachable: () => http.get('/materials/teachable'),
 };
-export const timetableApi = resource('/timetable');
+export const timetableApi = {
+  ...resource('/timetable'),
+  /** Sheet-shaped week: `{ rows, periods, days }` (unpaged; scoped server-side). */
+  grid: (params) => http.get('/timetable/grid', params),
+  /** Conflict dry run; returns `{ valid, conflicts }`. */
+  validate: (body) => http.post('/timetable/validate', body),
+  createEntry: (body) => http.post('/timetable/entry', body),
+  updateEntry: (id, body) => http.put(`/timetable/entry/${id}`, body),
+  removeEntry: (id) => http.del(`/timetable/entry/${id}`),
+  /** Active subject allocations for the grid's subject/faculty pickers. */
+  allocations: (params) => http.get('/timetable/allocations', params),
+};
 export const examsApi = resource('/exams');
 export const departmentsApi = resource('/departments');
 
@@ -146,6 +195,14 @@ export const attendanceApi = {
   submit: (body) => http.post('/attendance', body),
   update: (id, body) => http.put(`/attendance/${id}`, body),
   remove: (id, body) => http.del(`/attendance/${id}`, body),
+  /* Period sessions: register + class time + auto-generated Drive PDF. */
+  sessions: (params) => http.get('/attendance/sessions', params),
+  session: (id) => http.get(`/attendance/sessions/${id}`),
+  createSession: (body) => http.post('/attendance/sessions', body),
+  generatePdf: (id) => http.post(`/attendance/sessions/${id}/pdf`),
+  verifySession: (id) => http.post(`/attendance/sessions/${id}/verify`),
+  pdfs: (params) => http.get('/attendance/pdfs', params),
+  downloadPdf: (id) => downloadFromUrl(`${api.defaults.baseURL}/attendance/sessions/${id}/pdf`, 'attendance-register.pdf'),
 };
 
 export const announcementsApi = resource('/announcements');
@@ -190,46 +247,16 @@ export const reportColumnLabel = (column) =>
     .trim();
 
 /**
- * Downloads a report as CSV.
- *
- * Uses fetch + a Blob instead of axios so the browser's own download UI is used.
- * A blob is also required because the response carries a Content-Disposition
- * header plus a UTF-8 BOM for Excel, which axios would treat as a normal payload.
+ * Downloads a report as CSV (UTF-8 BOM for Excel is added by the server).
  */
-const downloadCsv = async (report, params) => {
+const downloadCsv = (report, params) => {
   const query = new URLSearchParams(
     Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '' && value !== 'all')
   ).toString();
-  const token = tokenStore.get();
-  const response = await fetch(
+  return downloadFromUrl(
     `${api.defaults.baseURL}/reports/${report}/download${query ? `?${query}` : ''}`,
-    { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+    `${report}.csv`
   );
-
-  if (!response.ok) {
-    let message = 'The report could not be downloaded.';
-    try {
-      const body = await response.json();
-      message = body.message || message;
-    } catch {
-      // Non-JSON error body (e.g. a gateway page); keep the default message.
-    }
-    throw new ApiError(message, response.status, null);
-  }
-
-  const blob = await response.blob();
-  const disposition = response.headers.get('Content-Disposition') || '';
-  const match = disposition.match(/filename="?([^";]+)"?/i);
-  const fileName = match ? match[1] : `${report}.csv`;
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = fileName;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
-  return { fileName };
 };
 
 export const reportsApi = {

@@ -7,7 +7,7 @@ const POINTS = [
   'Role-based access for Student, Faculty, HOD and Admin',
   'Department-scoped records — no cross-department leakage',
   'Google Sheets backed: every record is stored, not simulated',
-  'Attendance with register-number ordering and a 5:00 PM IST cutoff',
+  'Attendance with register-number ordering and edits until 5:00 PM IST the next day',
 ];
 
 export default function Login() {

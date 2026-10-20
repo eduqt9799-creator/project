@@ -92,14 +92,15 @@ export const Alert = ({ tone = 'info', title, children }) => (
 const TONES = {
   present: 'success', active: 'success', pass: 'success', paid: 'success', completed: 'success', submitted: 'success',
   absent: 'danger', fail: 'danger', inactive: 'danger', overdue: 'danger', urgent: 'danger', deleted: 'danger',
-  pending: 'warning', high: 'warning', medium: 'warning', warn: 'warning',
+  on_duty: 'warning', pending: 'warning', high: 'warning', medium: 'warning', warn: 'warning',
   low: 'info', info: 'info', global: 'info', all: 'info',
 };
 
 export const StatusBadge = ({ status, label }) => {
   const key = String(status || '').toLowerCase();
   const tone = TONES[key] || 'neutral';
-  const text = label || (key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Unknown');
+  // "on_duty" reads as "On Duty", not "On_duty".
+  const text = label || (key ? key.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : 'Unknown');
   return <span className={`badge badge-${tone}`}><span className="badge-dot" />{text}</span>;
 };
 

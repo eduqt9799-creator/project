@@ -15,19 +15,39 @@ const isAdmin = (user) => user.role === 'admin';
 /** The Faculty row that belongs to the authenticated account. */
 const resolveFacultyRow = async (user) => {
   const rows = await dataService.faculty();
-  const email = String(user.email || '').toLowerCase();
+  const email = String(user.email || '').toLowerCase().trim();
+  const userFacId = String(user.facultyId || '').trim();
+  const userEmpId = String(user.employeeId || '').trim();
+  const userId = String(user.userId || '').trim();
   return (
-    rows.find((f) => String(f.email || '').toLowerCase() === email) ||
-    rows.find((f) => user.userId && String(f.facultyId || '') === String(user.userId)) ||
+    rows.find((f) => email && String(f.email || '').toLowerCase().trim() === email) ||
+    rows.find((f) => userFacId && String(f.facultyId || '').trim() === userFacId) ||
+    rows.find((f) => userEmpId && String(f.employeeId || '').trim() === userEmpId) ||
+    rows.find((f) => userId && (String(f.facultyId || '').trim() === userId || String(f.userId || '').trim() === userId)) ||
     null
   );
 };
 
 /** Active allocations for one faculty member, optionally narrowed to a semester. */
-const allocationsFor = async (facultyId, semester) => {
+const allocationsFor = async (facultyIdOrRow, semester) => {
+  let facultyId = '';
+  let employeeId = '';
+  let email = '';
+  if (typeof facultyIdOrRow === 'object' && facultyIdOrRow !== null) {
+    facultyId = String(facultyIdOrRow.facultyId || '').trim();
+    employeeId = String(facultyIdOrRow.employeeId || '').trim();
+    email = String(facultyIdOrRow.email || '').toLowerCase().trim();
+  } else {
+    facultyId = String(facultyIdOrRow || '').trim();
+  }
   const all = await dataService.subjectAllocations();
   return all.filter((a) => {
-    if (String(a.facultyId || '') !== String(facultyId || '')) return false;
+    const fid = String(a.facultyId || '').trim();
+    const matches =
+      (facultyId && fid === facultyId) ||
+      (employeeId && fid === employeeId) ||
+      (email && a.facultyEmail && String(a.facultyEmail).toLowerCase().trim() === email);
+    if (!matches) return false;
     if (String(a.status || 'active').toLowerCase() !== 'active') return false;
     if (semester !== undefined && semester !== null && semester !== '' && Number(a.semester) !== Number(semester)) return false;
     return true;
@@ -70,7 +90,7 @@ const assertCanWriteForSubject = async (user, subjectCode, semester, departmentI
   const me = await resolveFacultyRow(user);
   if (!me) throw forbidden('No faculty record is linked to your account. Please contact your HOD.');
 
-  const mine = await allocationsFor(me.facultyId, semester);
+  const mine = await allocationsFor(me, semester);
   const allocated = mine.find((a) => String(a.subjectCode || '').toUpperCase() === code);
   if (!allocated) {
     throw forbidden('You are not allocated to that subject for this semester. Ask your HOD to allocate it first.', {
@@ -81,11 +101,11 @@ const assertCanWriteForSubject = async (user, subjectCode, semester, departmentI
 };
 
 /** Subject codes a faculty member may act on, for populating dropdowns. */
-const teachableSubjects = async (user) => {
+const teachableSubjects = async (user, semester) => {
   if (user.role === 'faculty') {
     const me = await resolveFacultyRow(user);
     if (!me) return [];
-    const mine = await allocationsFor(me.facultyId);
+    const mine = await allocationsFor(me, semester);
     const subjects = await dataService.subjects();
     const byCode = new Map(subjects.map((s) => [String(s.subjectCode || '').toUpperCase(), s]));
     return mine.map((a) => {
@@ -106,6 +126,7 @@ const teachableSubjects = async (user) => {
     const departmentId = user.departmentId || '';
     return subjects
       .filter((s) => isAdmin(user) || String(s.departmentId || '') === departmentId)
+      .filter((s) => (semester !== undefined && semester !== null && semester !== '' ? Number(s.semester) === Number(semester) : true))
       .filter((s) => String(s.status || 'active').toLowerCase() === 'active')
       .map((s) => ({
         subjectCode: String(s.subjectCode || '').toUpperCase(),

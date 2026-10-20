@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import {
   assignmentsApi, departmentsApi, examsApi, facultyApi, hodsApi, materialsApi, marksApi,
-  studentsApi, subjectAllocationsApi, subjectsApi, timetableApi, usersApi,
+  studentsApi, subjectAllocationsApi, subjectsApi, usersApi,
 } from '../../services/api';
 import {
   Alert, Badge, Card, CardBody, CardHeader, ConfirmDialog, DataTable, ErrorState, LoadingState,
@@ -10,7 +10,7 @@ import {
   TextInput, useToast,
 } from '../../components/ui';
 import { IconEdit, IconPlus, IconRefresh, IconShield, IconTrash } from '../../components/Icons';
-import { SEMESTERS, DAYS } from '../student/index';
+import { SEMESTERS } from '../student/index';
 import { SINGLE_DEPARTMENT } from '../../config/department';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -1224,63 +1224,10 @@ export const MarksPage = ({ scope }) => {
 };
 
 /* --------------------------------------------------------------- timetable */
+// The timetable is a sheet-like period × day grid, not a CRUD table; its page
+// lives next to the grid component it renders.
 
-export const TimetablePage = () => {
-  const { isAdmin, departmentName } = useAuth();
-  const permissions = usePermissions();
-  const departments = useDepartmentOptions(isAdmin);
-  const canManage = permissions.isHod || permissions.isAdmin;
-
-  return (
-    <CrudPage
-      title="Timetable"
-      subtitle={isAdmin ? 'Weekly schedule for all departments.' : `Weekly schedule for ${departmentName || 'your department'}.`}
-      rowKey="timetableId"
-      canCreate={canManage}
-      canEdit={canManage}
-      canDelete={canManage}
-      emptyTitle="No timetable records available."
-      searchPlaceholder="Search subject or room"
-      addLabel="Add slot"
-      defaultValues={{ day: 'Monday', startTime: '09:00', endTime: '09:50' }}
-      resource={{
-        label: 'Timetable',
-        idField: 'timetableId',
-        list: (params) => timetableApi.list({ ...params, limit: 200 }),
-        create: (body) => timetableApi.create(body),
-        update: (id, body) => timetableApi.update(id, body),
-        remove: (id) => timetableApi.remove(id),
-      }}
-      columns={[
-        { key: 'day', header: 'Day' },
-        { key: 'time', header: 'Time', render: (r) => `${r.startTime} – ${r.endTime}` },
-        { key: 'subjectCode', header: 'Subject Code', render: (r) => <span className="mono strong">{r.subjectCode}</span> },
-        { key: 'subjectName', header: 'Subject' },
-        { key: 'semester', header: 'Semester', className: 'num' },
-        { key: 'room', header: 'Room', render: (r) => r.room || '—' },
-        ...(isAdmin ? [{ key: 'departmentName', header: 'Department' }] : []),
-      ]}
-      filters={[
-        { name: 'day', label: 'Day', options: DAYS.map((d) => ({ value: d, label: d })) },
-        { name: 'semester', label: 'Semester', options: SEMESTERS },
-        ...(isAdmin ? [{ name: 'departmentId', label: 'Department', options: departments.map((d) => ({ value: d.departmentId, label: d.departmentName })) }] : []),
-      ]}
-      formFields={[
-        { name: 'day', label: 'Day', type: 'select', required: true, requiredOnCreate: true, options: DAYS.map((d) => ({ value: d, label: d })) },
-        { name: 'startTime', label: 'Start Time', required: true, requiredOnCreate: true, rules: RULES.startTime, placeholder: '09:00' },
-        { name: 'endTime', label: 'End Time', required: true, requiredOnCreate: true, rules: RULES.endTime, placeholder: '09:50' },
-        { name: 'subjectCode', label: 'Subject Code', required: true, requiredOnCreate: true, rules: RULES.subjectCode },
-        { name: 'subjectName', label: 'Subject Name', rules: RULES.subjectName },
-        { name: 'semester', label: 'Semester', type: 'number', min: 1, max: 10, rules: RULES.semester },
-        { name: 'room', label: 'Room', rules: RULES.room, placeholder: 'e.g. LT-3' },
-        ...(isAdmin ? [{
-          name: 'departmentId', label: 'Department', type: 'select', required: true, requiredOnCreate: true, rules: RULES.departmentId,
-          options: departments.map((d) => ({ value: d.departmentId, label: `${d.departmentCode} · ${d.departmentName}` })),
-        }] : []),
-      ]}
-    />
-  );
-};
+export { TimetablePage } from './TimetableGrid';
 
 /* ------------------------------------------------------------------ exams */
 

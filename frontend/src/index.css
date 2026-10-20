@@ -499,11 +499,37 @@ table.data-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
 .progress-fill.warning { background: var(--warning-500); }
 .progress-fill.danger { background: var(--danger-500); }
 
-.timetable-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
-.timetable-slot { border: 1px solid var(--ink-200); border-radius: var(--radius-md); padding: 14px; background: #fff; }
-.timetable-slot .slot-time { font-size: 0.78rem; color: var(--ink-500); font-weight: 600; }
-.timetable-slot .slot-subject { font-weight: 700; margin-top: 4px; }
-.timetable-slot .slot-meta { font-size: 0.8rem; color: var(--ink-500); margin-top: 3px; }
+/* Timetable sheet grid: rows = periods, columns = days. */
+.tt-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tt-wrap { overflow-x: auto; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: #fff; }
+.tt-table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 760px; }
+.tt-table th, .tt-table td { border-bottom: 1px solid var(--ink-200); border-right: 1px solid var(--ink-200); vertical-align: top; padding: 8px; }
+.tt-table th:last-child, .tt-table td:last-child { border-right: none; }
+.tt-table tr:last-child td { border-bottom: none; }
+.tt-table thead th { position: sticky; top: 0; background: var(--ink-100); z-index: 2; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-600); text-align: left; padding: 10px 8px; }
+.tt-period-col { position: sticky; left: 0; background: #fff; z-index: 1; width: 116px; min-width: 116px; }
+.tt-table thead .tt-period-col { background: var(--ink-100); z-index: 3; }
+.tt-period-num { font-weight: 700; font-size: 0.8rem; }
+.tt-period-time { font-size: 0.72rem; color: var(--ink-400); margin-top: 2px; }
+.tt-cell { min-width: 124px; height: 72px; }
+.tt-cell-editable { cursor: pointer; }
+.tt-cell-editable:hover { background: #f8fafc; }
+.tt-add { color: var(--ink-400); font-size: 1.15rem; line-height: 1; opacity: 0; }
+.tt-cell-editable:hover .tt-add { opacity: 1; }
+.tt-entry { display: block; width: 100%; text-align: left; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 6px 8px; margin-bottom: 4px; font: inherit; }
+button.tt-entry { cursor: pointer; }
+button.tt-entry:hover { border-color: var(--brand-600); }
+.tt-subject { display: block; font-size: 0.8rem; }
+.tt-name { display: block; font-size: 0.72rem; color: var(--ink-600); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tt-faculty { display: block; font-size: 0.7rem; color: var(--ink-400); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tt-unscheduled { border: 1px dashed var(--ink-300); border-radius: var(--radius-md); padding: 12px 14px; background: #fff; }
+.tt-unscheduled-title { font-size: 0.78rem; font-weight: 700; color: var(--ink-600); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 8px; }
+.tt-unscheduled-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.tt-unscheduled-item { background: var(--ink-100); border: 1px solid var(--ink-200); border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 0.8rem; color: var(--ink-600); }
+button.tt-unscheduled-item { cursor: pointer; }
+button.tt-unscheduled-item:hover { border-color: var(--brand-600); }
+.tt-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.tt-form-meta { font-size: 0.8rem; color: var(--ink-400); }
 
 .announcement-item { padding: 16px 18px; border-bottom: 1px solid var(--ink-100); }
 .announcement-item:last-child { border-bottom: none; }

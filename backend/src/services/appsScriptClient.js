@@ -8,6 +8,21 @@ const cacheEpoch = require('./cacheEpoch');
 
 const TIMEOUT_MS = Number(process.env.APPS_SCRIPT_TIMEOUT_MS || 25000);
 
+// Connect-level failures: the TCP/TLS handshake never completed, so the
+// request was provably never sent and retrying cannot duplicate a write.
+// Real-world routes to Google drop the first SYN regularly (flaky IPv6,
+// captive portals, VPN churn), and undici's default connect window is 10s.
+// ECONNRESET is deliberately NOT here — it can also fire mid-response, after
+// a write already reached Apps Script.
+const RETRYABLE_CONNECT_ERRORS = new Set([
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+]);
+
 class AppsScriptError extends Error {
   constructor(message, details, reason) {
     super(message);
@@ -69,6 +84,53 @@ const diagnoseHtml = (text) => {
     reason: 'malformed_response',
     message: `Google Apps Script returned a malformed JSON response (received ${body.slice(0, 80).replace(/\s+/g, ' ')}...)`,
   };
+};
+
+/**
+ * Sheets stores an "HH:MM" time cell as a serial on the 1899-12-30 epoch, and
+ * reading it back stamps it with Asia/Kolkata's 1899 LMT (+5:21:10), so a 09:00
+ * class arrives as "1899-12-30T03:38:50.000Z". Every consumer expects the wall
+ * clock "HH:MM". Rows already carrying plain "HH:MM" pass through untouched.
+ */
+const TIME_ARTIFACT = /^1899-12-(?:29|30)T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z?$/;
+const IST_LMT_SECONDS = 5 * 3600 + 21 * 60 + 10;
+
+const cleanTimeValue = (value) => {
+  if (typeof value !== 'string') return value;
+  const match = TIME_ARTIFACT.exec(value);
+  if (!match) return value;
+  const seconds = Number(match[3]);
+  const utcClock = Number(match[1]) * 3600 + Number(match[2]) * 60 + seconds;
+  // seconds === 0 means no LMT shift was applied (e.g. a UTC project); the
+  // clock fields are already the wall time. Otherwise shift back by the LMT.
+  const wall = seconds === 0 ? utcClock : (utcClock + IST_LMT_SECONDS) % 86400;
+  const hh = String(Math.floor(wall / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((wall % 3600) / 60)).padStart(2, '0');
+  return `${hh}:${mm}`;
+};
+
+const cleanRowTimes = (row) => {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+  const out = { ...row };
+  ['startTime', 'endTime'].forEach((key) => {
+    if (key in out) out[key] = cleanTimeValue(out[key]);
+  });
+  return out;
+};
+
+/** Walk a response payload: a row, an array of rows, or rows nested one level. */
+const cleanTimeData = (data) => {
+  if (Array.isArray(data)) return data.map(cleanRowTimes);
+  if (data && typeof data === 'object') {
+    const out = {};
+    for (const [key, value] of Object.entries(data)) {
+      if (Array.isArray(value)) out[key] = value.map(cleanRowTimes);
+      else if (value && typeof value === 'object') out[key] = cleanRowTimes(value);
+      else out[key] = value;
+    }
+    return cleanRowTimes(out);
+  }
+  return data;
 };
 
 const normalizeResponse = (payload) => {
@@ -359,12 +421,29 @@ const request = async (method, action, { params = {}, payload = {} } = {}, attem
       }
     }
 
-    return normalizeResponse(parsed);
+    const normalized = normalizeResponse(parsed);
+    if (normalized && typeof normalized === 'object') normalized.data = cleanTimeData(normalized.data);
+    return normalized;
   } catch (error) {
     if (error instanceof AppsScriptError) throw error;
     if (error.name === 'AbortError') {
       throw new AppsScriptError('Timed out while contacting Google Apps Script. Please try again.', null, 'timeout');
     }
+    const cause = error.cause || error;
+    const code = cause.code || error.code || '';
+    // A connection that never established is worth retrying before giving up;
+    // each retry gets a fresh timeout window via the recursive call.
+    if (attempt < 2 && RETRYABLE_CONNECT_ERRORS.has(code)) {
+      clearTimeout(timer);
+      // eslint-disable-next-line no-console
+      console.warn('[apps-script] retrying after connect failure', method, action, code, `(attempt ${attempt + 1})`);
+      await new Promise((resolve) => { setTimeout(resolve, 600 * (attempt + 1)); });
+      return request(method, action, { params, payload }, attempt + 1);
+    }
+    // Keep the user-facing message generic, but log the real transport cause
+    // (TLS interception, ECONNRESET, DNS blip, ...) so it is diagnosable.
+    // eslint-disable-next-line no-console
+    console.error('[apps-script] network error', method, action, code, cause.message || error.message);
     throw new AppsScriptError('Unable to reach Google Apps Script. Please try again later.', null, 'network_error');
   } finally {
     clearTimeout(timer);

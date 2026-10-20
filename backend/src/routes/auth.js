@@ -8,6 +8,7 @@ const { signToken, ROLE_PRIORITY, authenticateUser, actorOf } = require('../midd
 const { asyncHandler, badRequest } = require('../middleware/error');
 const { validate, SPECS } = require('../utils/validate');
 const { SINGLE_DEPARTMENT } = require('../config/department');
+const { resolveLinkedProfile, findStudentProfile } = require('../utils/profileLink');
 
 const loginLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
@@ -31,12 +32,12 @@ const publicUser = (user) => ({
 });
 
 const findProfile = (all, user) => {
-  const email = String(user.email || '').toLowerCase();
   if (user.role === 'student') {
-    const found = all.students.find((s) => String(s.email || '').toLowerCase() === email || (user.registerNumber && String(s.registerNumber || '').toLowerCase() === String(user.registerNumber).toLowerCase()));
+    const found = findStudentProfile(all.students, user);
     return found ? { type: 'student', record: found } : null;
   }
   const key = user.role === 'faculty' ? all.faculty : all.hods;
+  const email = String(user.email || '').toLowerCase();
   const found = key.find((f) => String(f.email || '').toLowerCase() === email);
   return found ? { type: user.role, record: found } : null;
 };
@@ -179,28 +180,17 @@ router.put(
     const result = await appsScript.post('update_user', { id: String(req.user.userId), record: payload }, actorOf(req));
 
     // Keep the linked Students/Faculty/HOD record in sync so name, email and phone
-    // stay identical everywhere they are displayed.
+    // stay identical everywhere they are displayed. The profile row is resolved by
+    // its primary key (studentId / facultyId / hodId) or email, so a student who
+    // changes their own email cannot orphan the account from its Students record.
     const [students, faculty, hods] = await Promise.all([dataService.students(), dataService.faculty(), dataService.hods()]);
-    const email = String(payload.email || req.user.email || '').toLowerCase();
+    const { row: target, key } = resolveLinkedProfile(req.user.role, { students, faculty, hods }, req.user);
     const mirror = ['name', 'phone', ...(payload.email ? ['email'] : [])];
-    const linked =
-      req.user.role === 'student'
-        ? { rows: students, key: 'studentId', id: req.user.studentId || req.user.registerNumber, field: 'registerNumber', value: req.user.registerNumber }
-        : req.user.role === 'faculty'
-          ? { rows: faculty, key: 'facultyId', id: req.user.facultyId || req.user.employeeId, field: 'email', value: email }
-          : req.user.role === 'hod'
-            ? { rows: hods, key: 'hodId', id: req.user.hodId || req.user.employeeId, field: 'email', value: email }
-            : null;
-    if (linked) {
-      const target = linked.rows.find(
-        (row) => String(row[linked.key] || '') === String(linked.id || '') || String(row[linked.field] || '').toLowerCase() === String(linked.value || '').toLowerCase()
-      );
-      if (target) {
-        const profilePatch = {};
-        mirror.forEach((field) => { if (payload[field] !== undefined) profilePatch[field] = payload[field]; });
-        if (Object.keys(profilePatch).length) {
-          await appsScript.post(`update_${linked.key.replace('Id', '')}`, { id: String(target[linked.key]), record: profilePatch }, actorOf(req));
-        }
+    if (target && key) {
+      const profilePatch = {};
+      mirror.forEach((field) => { if (payload[field] !== undefined) profilePatch[field] = payload[field]; });
+      if (Object.keys(profilePatch).length) {
+        await appsScript.post(`update_${key.replace('Id', '')}`, { id: String(target[key]), record: profilePatch }, actorOf(req));
       }
     }
 

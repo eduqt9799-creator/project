@@ -5,6 +5,8 @@ const { requireRole } = require('../middleware/auth');
 const { asyncHandler, forbidden, badRequest } = require('../middleware/error');
 const { SPECS } = require('../utils/validate');
 const { bySemesterThenCode } = require('../utils/subjectOrder');
+const { findStudentProfile } = require('../utils/profileLink');
+const { resolveFacultyRow } = require('../utils/facultyScope');
 
 /**
  * Faculty subject allocation.
@@ -39,32 +41,43 @@ const allocationsWithFaculty = async (rows) => {
  * GET /api/subject-allocations/mine
  * Faculty dashboard: only the subjects actually assigned to the caller.
  * A faculty member with no allocations gets an empty list, never the whole department.
+ * HOD and admin see all active allocations for their department.
  */
 router.get(
   '/mine',
   requireRole('faculty', 'hod', 'admin'),
   asyncHandler(async (req, res) => {
-    if (req.user.role !== 'admin') {
-      const me = await dataService.faculty();
-      const own = me.filter((f) => String(f.email || '').toLowerCase() === String(req.user.email || '').toLowerCase());
-      const ids = new Set(own.map((f) => String(f.facultyId || '')));
-      const rows = (await dataService.subjectAllocations()).filter((a) =>
-        ids.has(String(a.facultyId || '')) && String(a.status || 'active').toLowerCase() === 'active'
-      );
+    if (req.user.role === 'faculty') {
+      // Use resolveFacultyRow for robust matching by email, facultyId, or employeeId.
+      const me = await resolveFacultyRow(req.user);
+      const allAllocations = await dataService.subjectAllocations();
+      const rows = me
+        ? allAllocations.filter((a) =>
+            String(a.facultyId || '') === String(me.facultyId || '') &&
+            String(a.status || 'active').toLowerCase() === 'active'
+          )
+        : [];
       const enriched = await allocationsWithFaculty(rows);
       return res.json({
         success: true,
         message: 'Operation successful',
         data: enriched.sort(bySemesterThenCode),
-        facultyId: String((own[0] || {}).facultyId || ''),
+        facultyId: String((me || {}).facultyId || ''),
       });
     }
-    const rows = (await dataService.subjectAllocations()).filter(
-      (a) => String(a.status || 'active').toLowerCase() === 'active'
-    );
+
+    // HOD: their own department's active allocations.
+    // Admin: all active allocations.
+    const allAllocations = await dataService.subjectAllocations();
+    const rows = allAllocations.filter((a) => {
+      if (String(a.status || 'active').toLowerCase() !== 'active') return false;
+      if (req.user.role === 'admin') return true;
+      return String(a.departmentId || '') === String(req.user.departmentId || '');
+    });
     return res.json({ success: true, message: 'Operation successful', data: await allocationsWithFaculty(rows) });
   })
 );
+
 
 /**
  * GET /api/subject-allocations/teachers
@@ -77,9 +90,7 @@ router.get(
   requireRole('student'),
   asyncHandler(async (req, res) => {
     const students = await dataService.students();
-    const me = students.find(
-      (s) => String(s.email || '').toLowerCase() === String(req.user.email || '').toLowerCase()
-    );
+    const me = findStudentProfile(students, req.user);
     if (!me) throw forbidden('Your student record could not be found. Please contact your department administrator.');
 
     const departmentId = String(me.departmentId || req.user.departmentId || '');

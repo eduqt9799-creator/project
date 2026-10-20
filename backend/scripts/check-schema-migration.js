@@ -23,7 +23,7 @@ const CODE_GS = path.join(__dirname, '..', '..', 'apps-script', 'Code.gs');
 /** The column order Code.gs declares for Students. */
 const STUDENTS_SCHEMA = [
   'studentId', 'registerNumber', 'name', 'email', 'phone', 'semester',
-  'departmentId', 'departmentName', 'batch', 'status', 'createdAt', 'updatedAt',
+  'departmentId', 'departmentName', 'batch', 'section', 'status', 'createdAt', 'updatedAt',
 ];
 
 const STUDENT_ROW = {

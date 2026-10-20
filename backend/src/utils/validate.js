@@ -121,6 +121,19 @@ const SPECS = {
     date: { label: 'Date', required: true, check: (v) => (isDate(v) ? true : 'Use a valid date (YYYY-MM-DD)') },
     semester: { label: 'Semester', required: true, check: (v) => (isSemester(v) ? true : 'Semester must be between 1 and 10'), transform: (v) => Number(v) },
     subjectCode: { label: 'Subject code', required: true, check: isSubjectCode, transform: (v) => String(v).toUpperCase() },
+    section: { label: 'Section', check: (v) => (/^[A-Za-z0-9-]{1,5}$/.test(v) ? true : 'Use 1-5 letters or digits'), transform: (v) => String(v).toUpperCase() },
+    periodNumber: { label: 'Period', check: (v) => (isNumberInRange(v, 1, 20) ? true : 'Period must be between 1 and 20'), transform: (v) => Number(v) },
+    startTime: { label: 'Start time', check: (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? true : 'Use 24-hour HH:MM') },
+    endTime: { label: 'End time', check: (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? true : 'Use 24-hour HH:MM') },
+  },
+  attendanceSession: {
+    date: { label: 'Date', required: true, check: (v) => (isDate(v) ? true : 'Use a valid date (YYYY-MM-DD)') },
+    semester: { label: 'Semester', required: true, check: (v) => (isSemester(v) ? true : 'Semester must be between 1 and 10'), transform: (v) => Number(v) },
+    subjectCode: { label: 'Subject code', required: true, check: isSubjectCode, transform: (v) => String(v).toUpperCase() },
+    section: { label: 'Section', check: (v) => (/^[A-Za-z0-9-]{1,5}$/.test(v) ? true : 'Use 1-5 letters or digits'), transform: (v) => String(v).toUpperCase() },
+    periodNumber: { label: 'Period', required: true, check: (v) => (isNumberInRange(v, 1, 20) ? true : 'Period must be between 1 and 20'), transform: (v) => Number(v) },
+    startTime: { label: 'Start time', check: (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? true : 'Use 24-hour HH:MM') },
+    endTime: { label: 'End time', check: (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? true : 'Use 24-hour HH:MM') },
   },
   material: {
     title: { label: 'Material title', required: true, check: (v) => (v.length >= 2 ? true : 'Enter a title') },
@@ -160,8 +173,22 @@ const SPECS = {
     endTime: { label: 'End time', required: true, check: (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? true : 'Use 24-hour HH:MM') },
     subjectCode: { label: 'Subject code', required: true, check: isSubjectCode, transform: (v) => String(v).toUpperCase() },
     subjectName: { label: 'Subject name', check: isNonEmptyString },
-    room: { label: 'Room', check: isNonEmptyString },
     semester: { label: 'Semester', check: (v) => (isSemester(v) ? true : 'Semester must be between 1 and 10'), transform: (v) => Number(v) },
+    section: { label: 'Section', check: (v) => (/^[A-Za-z0-9-]{1,5}$/.test(v) ? true : 'Use 1-5 letters or digits'), transform: (v) => String(v).toUpperCase() },
+    periodNumber: { label: 'Period', check: (v) => (isNumberInRange(v, 1, 20) ? true : 'Period must be between 1 and 20'), transform: (v) => Number(v) },
+    facultyId: { label: 'Faculty member', check: isNonEmptyString },
+  },
+  timetableEntry: {
+    day: { label: 'Day', required: true, check: (v) => (['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].includes(v) ? true : 'Enter a valid day') },
+    startTime: { label: 'Start time', required: true, check: (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? true : 'Use 24-hour HH:MM') },
+    endTime: { label: 'End time', required: true, check: (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? true : 'Use 24-hour HH:MM') },
+    subjectCode: { label: 'Subject code', required: true, check: isSubjectCode, transform: (v) => String(v).toUpperCase() },
+    subjectName: { label: 'Subject name', check: isNonEmptyString },
+    semester: { label: 'Semester', required: true, check: (v) => (isSemester(v) ? true : 'Semester must be between 1 and 10'), transform: (v) => Number(v) },
+    section: { label: 'Section', check: (v) => (/^[A-Za-z0-9-]{1,5}$/.test(v) ? true : 'Use 1-5 letters or digits'), transform: (v) => String(v).toUpperCase() },
+    periodNumber: { label: 'Period', required: true, check: (v) => (isNumberInRange(v, 1, 20) ? true : 'Period must be between 1 and 20'), transform: (v) => Number(v) },
+    facultyId: { label: 'Faculty member', check: isNonEmptyString },
+    facultyName: { label: 'Faculty name', check: isNonEmptyString },
   },
   exam: {
     examName: { label: 'Exam name', required: true, check: (v) => (v.length >= 2 ? true : 'Enter the exam name') },
@@ -248,6 +275,38 @@ const isPastCutoff = (now = currentIstParts()) =>
 
 const cutoffMessage = 'Attendance submission is closed after 5:00 PM IST.';
 
+/**
+ * The faculty edit window for a register ends at 5:00 PM IST on the SECOND
+ * calendar day after the class date, giving two full days to fix a wrong mark.
+ * Returns that deadline day as 'YYYY-MM-DD', or '' when the date is unusable.
+ */
+const facultyEditDeadlineDate = (dateStr) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+  if (!match) return '';
+  const deadline = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + 2)
+  );
+  if (Number.isNaN(deadline.getTime())) return '';
+  return deadline.toISOString().slice(0, 10);
+};
+
+/** True once 5:00 PM IST on (class date + 2 days) has passed. */
+const isPastFacultyDeadline = (dateStr, now = currentIstParts()) => {
+  const deadlineDate = facultyEditDeadlineDate(dateStr);
+  if (!deadlineDate) return isPastCutoff(now);
+  if (now.date !== deadlineDate) return now.date > deadlineDate;
+  return now.hour > env.attendanceCutoffHour || (now.hour === env.attendanceCutoffHour && now.minute > 0);
+};
+
+const facultyDeadlineMessage = (dateStr) => {
+  const deadlineDate = facultyEditDeadlineDate(dateStr);
+  if (!deadlineDate) return cutoffMessage;
+  return (
+    `Faculty editing for ${dateStr} closed at 5:00 PM IST on ${deadlineDate} ` +
+    '(second calendar day after the class). Only the HOD or an admin can reopen it.'
+  );
+};
+
 /** Updates must not force a password: blank means "keep the current password". */
 const withoutPassword = (spec) => {
   const copy = { ...spec };
@@ -257,5 +316,6 @@ const withoutPassword = (spec) => {
 
 module.exports = {
   validate, SPECS, withoutPassword, currentIstParts, isPastCutoff, cutoffMessage,
+  facultyEditDeadlineDate, isPastFacultyDeadline, facultyDeadlineMessage,
   isEmail, isRegisterNumber, isSubjectCode, isDate, isSemester, byName, byRegisterNumber,
 };

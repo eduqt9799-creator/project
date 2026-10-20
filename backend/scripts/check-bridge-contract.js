@@ -136,7 +136,7 @@ const setupCreatesEverySheet = () => {
 const setupGivesAllocationsFourteenColumns = () => {
   const ctx = fresh({ setup: false });
   ctx.setup();
-  assert.strictEqual(ctx.sheets.SubjectAllocations.getLastColumn(), 14);
+  assert.strictEqual(ctx.sheets.SubjectAllocations.getLastColumn(), 15);
 };
 
 const setupIsIdempotent = () => {

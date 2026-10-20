@@ -67,7 +67,7 @@ immediately.
 | Marks | own only | allocated subjects | manage dept | manage all |
 | Timetable | own semester | read | manage dept | manage all |
 | Exams | own semester | read | manage dept | manage all |
-| Attendance marking | – | allocated subject, until 17:00 IST | dept, with override | all, with override |
+| Attendance marking | – | allocated subject, until 17:00 IST the next day | dept, with override | all, with override |
 | Attendance correction / deletion (reason required) | – | – | own dept | any |
 | Announcements | read | manage | manage dept | manage all |
 | Send notifications | – | – | own dept recipients | anyone |
@@ -75,14 +75,17 @@ immediately.
 | Global search | – | – | – | Y |
 | Audit log | – | – | – | read |
 
-## Attendance cutoff
+## Attendance edit window
 
 - `ATTENDANCE_CUTOFF_HOUR` (default `17`) in `ATTENDANCE_TIMEZONE`
   (default `Asia/Kolkata`).
-- Faculty submission outside the window returns 403 and cannot be bypassed.
-- HOD/Admin reopen with `overrideCutoff: true` plus a reason of at least 3
-  characters. The reopen is written to `AuditLog` as `reopen_update` with the
-  performer, role, timestamp and reason.
+- Faculty may submit and edit a register until 17:00 IST on the **day after
+  the class date** — one full day after submission. Outside that window every
+  faculty write returns 403 and cannot be bypassed; a resubmit inside the
+  window updates the existing rows in place and is audited as `update`.
+- After the deadline, HOD/Admin reopen with `overrideCutoff: true` plus a
+  reason of at least 3 characters. The reopen is written to `AuditLog` as
+  `reopen_update` with the performer, role, timestamp and reason.
 
 ## Account lifecycle
 

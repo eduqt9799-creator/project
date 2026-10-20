@@ -10,11 +10,14 @@ import {
   TextInput, useDebounced, useToast,
 } from '../../components/ui';
 import {
-  IconAttendance, IconBooks, IconCalendar, IconClipboard, IconExam, IconMarks, IconBell,
+  IconAttendance, IconBooks, IconCalendar, IconClipboard, IconClock, IconExam, IconMarks, IconBell,
+  IconRefresh,
 } from '../../components/Icons';
 
-export const SEMESTERS = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ value: n, label: `Semester ${n}` }));
-export const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+import { SEMESTERS, DAYS } from '../../config/constants';
+import { TimetableGrid } from '../management/TimetableGrid';
+
+export { SEMESTERS, DAYS };
 
 export const SectionCard = ({ title, subtitle, children, action }) => (
   <Card>
@@ -154,10 +157,12 @@ export const StudentAttendance = () => {
   const history = useApiList((p) => attendanceApi.myAttendance(p), []);
 
   const totals = summary.rows.reduce(
-    (acc, r) => { acc.total += r.totalClasses; acc.present += r.present; acc.absent += r.absent; return acc; },
-    { total: 0, present: 0, absent: 0 }
+    (acc, r) => { acc.total += r.totalClasses; acc.present += r.present; acc.absent += r.absent; acc.onDuty += r.onDuty || 0; return acc; },
+    { total: 0, present: 0, absent: 0, onDuty: 0 }
   );
-  const percentage = totals.total ? Number(((totals.present / totals.total) * 100).toFixed(2)) : 0;
+  // On-duty classes are excluded from the percentage, mirroring the backend rule.
+  const graded = totals.present + totals.absent;
+  const percentage = graded ? Number(((totals.present / graded) * 100).toFixed(2)) : 0;
 
   return (
     <>
@@ -166,6 +171,7 @@ export const StudentAttendance = () => {
         <StatCard label="Overall attendance" value={`${percentage}%`} tone={percentage >= 75 ? 'success' : percentage >= 50 ? 'warning' : 'danger'} icon={<IconAttendance size={20} />} />
         <StatCard label="Classes attended" value={totals.present} icon={<IconAttendance size={20} />} tone="success" />
         <StatCard label="Classes missed" value={totals.absent} icon={<IconAttendance size={20} />} tone="danger" />
+        <StatCard label="On duty" value={totals.onDuty} icon={<IconClock size={20} />} tone="warning" />
         <StatCard label="Total classes" value={totals.total} icon={<IconCalendar size={20} />} />
       </Grid>
 
@@ -187,6 +193,7 @@ export const StudentAttendance = () => {
                     { key: 'totalClasses', header: 'Total', className: 'num' },
                     { key: 'present', header: 'Present', className: 'num' },
                     { key: 'absent', header: 'Absent', className: 'num' },
+                    { key: 'onDuty', header: 'On Duty', className: 'num', render: (r) => r.onDuty || 0 },
                     {
                       key: 'attendancePercentage',
                       header: 'Percentage',
@@ -663,41 +670,33 @@ export const StudentMarks = () => {
 /* ---------------------------------------------------------------- timetable */
 
 export const StudentTimetable = () => {
-  const list = useApiList((p) => timetableApi.list({ ...p, limit: 300 }), []);
+  const [state, setState] = useState({ loading: true, error: '', rows: [], periods: [] });
 
-  const grouped = DAYS
-    .map((day) => ({ day, slots: list.rows.filter((r) => r.day === day).sort((a, b) => String(a.startTime).localeCompare(String(b.startTime))) }))
-    .filter((g) => g.slots.length > 0);
+  const load = useCallback(async () => {
+    setState((s) => ({ ...s, loading: true, error: '' }));
+    try {
+      const res = await timetableApi.grid();
+      const data = res.data || {};
+      setState({ loading: false, error: '', rows: data.rows || [], periods: data.periods || [] });
+    } catch (error) {
+      setState({ loading: false, error: error.message, rows: [], periods: [] });
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
 
   return (
     <>
       <PageHeader title="Timetable" subtitle="Your department's weekly class schedule." />
       <Card>
-        <CardHeader title="Weekly schedule" />
-        <CardBody>
-          {list.loading ? <LoadingState label="Loading timetable..." />
-            : list.error ? <ErrorState message={list.error} onRetry={list.reload} />
-            : list.rows.length === 0 ? <EmptyState title="No timetable records available." />
-            : (
-              <div className="stack">
-                {grouped.map(({ day, slots }) => (
-                  <div key={day}>
-                    <h4 style={{ marginBottom: 10 }}>{day}</h4>
-                    <div className="timetable-grid">
-                      {slots.map((slot) => (
-                        <div key={slot.timetableId} className="timetable-slot">
-                          <div className="slot-time">{slot.startTime} – {slot.endTime}</div>
-                          <div className="slot-subject">{slot.subjectCode} · {slot.subjectName}</div>
-                          <div className="slot-meta">
-                            {slot.room ? `Room ${slot.room}` : 'Room not assigned'}{slot.semester ? ` · Sem ${slot.semester}` : ''}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+        <CardHeader
+          title="Weekly schedule"
+          actions={<button type="button" className="btn btn-secondary" onClick={load}><IconRefresh size={16} />Refresh</button>}
+        />
+        <CardBody tight>
+          {state.loading ? <LoadingState label="Loading timetable..." />
+            : state.error ? <ErrorState message={state.error} onRetry={load} />
+            : <TimetableGrid rows={state.rows} periods={state.periods} />}
         </CardBody>
       </Card>
     </>

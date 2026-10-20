@@ -265,13 +265,16 @@ POST /attendance
   "overrideCutoff": false, "reason": "" }
 ```
 
-- Faculty are blocked after **17:00 IST** with 403 and a message explaining
-  the cutoff.
+- Faculty may submit and re-edit a register until **17:00 IST on the day after
+  the class date** (one full day after submission); past that deadline every
+  faculty write returns 403 with a message explaining when editing closed.
 - A faculty member can only open and submit a register for a subject they hold
   an active allocation for; HOD and admin may act department-wide.
-- Re-submitting an already-marked session requires
-  `"overrideCutoff": true` **and** a `reason` (min. 3 characters); only HOD/Admin
-  may override. Every override is audited.
+- Re-submitting an already-marked session **inside** the edit window updates
+  the existing rows in place (never duplicated) and is audited as `update` —
+  no override is needed.
+- After the deadline only HOD/Admin may reopen, with `"overrideCutoff": true`
+  **and** a `reason` (min. 3 characters). Every reopen is audited.
 - Unknown register numbers are ignored; an empty valid roster returns 400.
 - Each affected student receives their own notification.
 

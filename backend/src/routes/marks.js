@@ -6,6 +6,7 @@ const { asyncHandler, badRequest, forbidden } = require('../middleware/error');
 const { requireRole } = require('../middleware/auth');
 const { byRegisterNumber } = require('../utils/naturalSort');
 const { assertCanWriteForSubject } = require('../utils/facultyScope');
+const { findStudentProfile } = require('../utils/profileLink');
 
 const INTERNAL_MAX = 40;
 const EXAM_MAX = 60;
@@ -35,7 +36,7 @@ router.get(
   requireRole('student'),
   asyncHandler(async (req, res) => {
     const students = await dataService.students();
-    const me = students.find((s) => String(s.email || '').toLowerCase() === String(req.user.email).toLowerCase());
+    const me = findStudentProfile(students, req.user);
     if (!me) throw forbidden('Student record not found for this account');
     const rows = (await dataService.marks())
       .filter((m) => String(m.registerNumber || '').toUpperCase() === String(me.registerNumber).toUpperCase())

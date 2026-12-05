@@ -207,6 +207,28 @@ export const attendanceApi = {
 
 export const announcementsApi = resource('/announcements');
 
+export const periodAttendanceApi = {
+  today: () => http.get('/faculty-period-attendance/today'),
+  list: (params) => http.get('/faculty-period-attendance', params),
+  missed: (params) => http.get('/faculty-period-attendance/missed', params),
+  get: (id) => http.get(`/faculty-period-attendance/${id}`),
+  submit: (body) => http.post('/faculty-period-attendance/submit', body),
+  requestCorrection: (id, body) => http.post(`/faculty-period-attendance/${id}/correction-request`, body),
+  decideCorrection: (id, body) => http.post(`/faculty-period-attendance/${id}/correction-decision`, body),
+  settings: (params) => http.get('/faculty-period-attendance/settings', params),
+  saveSettings: (body) => http.put('/faculty-period-attendance/settings', body),
+  reconcile: (body) => http.post('/faculty-period-attendance/reconcile', body || {}),
+  exportCsv: (params) => {
+    const query = new URLSearchParams(
+      Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '' && value !== 'all')
+    ).toString();
+    return downloadFromUrl(
+      `${api.defaults.baseURL}/faculty-period-attendance/export${query ? `?${query}` : ''}`,
+      'faculty-period-attendance.csv'
+    );
+  },
+};
+
 /* Google Sheets has no boolean type: booleans arrive as "TRUE"/"FALSE" strings. */
 const toBool = (value) => {
   if (typeof value === 'boolean') return value;

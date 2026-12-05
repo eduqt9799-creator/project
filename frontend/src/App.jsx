@@ -18,6 +18,7 @@ import {
   MarksPage, MaterialsPage, StudentsPage, SubjectAllocationPage, SubjectsPage, TimetablePage, UsersPage,
 } from './pages/management/CrudPages';
 import { DepartmentControlCenterPage, ReportsPage } from './pages/management/DepartmentPages';
+import { AdminPeriodAttendancePage, HodPeriodAttendancePage, StaffPeriodAttendancePage } from './pages/management/PeriodAttendancePages';
 
 /** Sends any authenticated user to the dashboard for their role. */
 const RoleHomeRedirect = () => {
@@ -62,6 +63,7 @@ export default function App() {
             {/* faculty */}
             <Route element={<RoleRoute roles="faculty" />}>
               <Route path="faculty/dashboard" element={<FacultyDashboard />} />
+              <Route path="faculty/period-attendance" element={<StaffPeriodAttendancePage />} />
               <Route path="faculty/students" element={<FacultyStudentsPage />} />
               <Route path="faculty/attendance" element={<MarkAttendancePage />} />
               <Route path="faculty/attendance-history" element={<AttendanceHistoryPage />} />
@@ -79,6 +81,7 @@ export default function App() {
             {/* hod */}
             <Route element={<RoleRoute roles="hod" />}>
               <Route path="hod/dashboard" element={<HodDashboard />} />
+              <Route path="hod/period-attendance" element={<HodPeriodAttendancePage />} />
               <Route path="hod/control-center" element={<DepartmentControlCenterPage />} />
               <Route path="hod/allocations" element={<SubjectAllocationPage />} />
               <Route path="hod/students" element={<StudentsPage />} />
@@ -99,6 +102,7 @@ export default function App() {
             {/* admin */}
             <Route element={<RoleRoute roles="admin" />}>
               <Route path="admin/dashboard" element={<AdminDashboard />} />
+              <Route path="admin/period-attendance" element={<AdminPeriodAttendancePage />} />
               <Route path="admin/departments" element={<DepartmentsPage adminOnly />} />
               <Route path="admin/users" element={<UsersPage />} />
               <Route path="admin/students" element={<StudentsPage />} />

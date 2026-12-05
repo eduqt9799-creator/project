@@ -7,8 +7,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch-path=./src src/server.js",
-    "check": "node scripts/check-syntax.js && node scripts/check-schema-migration.js && node scripts/check-bridge-contract.js",
-    "test": "node scripts/self-test.js",
+    "check": "node scripts/check-syntax.js && node scripts/check-schema-migration.js && node scripts/check-bridge-contract.js && node scripts/check-period-attendance-bridge.js",
+    "test": "node scripts/self-test.js && node scripts/check-period-attendance.js",
     "bridge:check": "node scripts/check-bridge.js",
     "department:migrate": "node scripts/migrate-department.js",
     "fix:materials": "node scripts/patch-materials-defaults.js"

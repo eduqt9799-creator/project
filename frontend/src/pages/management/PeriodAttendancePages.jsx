@@ -1,0 +1,805 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { attendanceApi, facultyApi, periodAttendanceApi } from '../../services/api';
+import {
+  Alert, Badge, Card, CardBody, CardHeader, DataTable, EmptyState, ErrorState, Grid,
+  LoadingState, Modal, PageHeader, Pagination, SearchBar, SelectInput, StatCard,
+  StatusBadge, TextArea, TextInput, useToast,
+} from '../../components/ui';
+import { IconAlert, IconCheck, IconClock, IconDownload, IconFilter, IconRefresh, IconSettings, IconShield } from '../../components/Icons';
+import { SEMESTERS, SECTIONS } from '../../config/constants';
+
+const STATUS_OPTIONS = [
+  { value: 'UPCOMING', label: 'Upcoming' },
+  { value: 'OPEN', label: 'Open' },
+  { value: 'SUBMITTED', label: 'Submitted' },
+  { value: 'MISSED', label: 'Missed' },
+  { value: 'CORRECTION_PENDING', label: 'Correction pending' },
+  { value: 'CORRECTED', label: 'Corrected' },
+  { value: 'CANCELLED', label: 'Cancelled' },
+];
+
+const today = () => new Date().toISOString().slice(0, 10);
+const daysAgo = (days) => {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  return date.toISOString().slice(0, 10);
+};
+
+const dateText = (value) => (value ? String(value) : '-');
+const timeText = (value) => (value ? String(value) : '-');
+const stampText = (value) => {
+  if (!value) return '-';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+};
+const slotText = (record) =>
+  `P${record.periodNumber || '-'} | ${timeText(record.scheduledStartTime)} - ${timeText(record.scheduledEndTime)}`;
+const deadlineText = (record) => record.deadlineLabel || stampText(record.submissionDeadline);
+
+const studentsFrom = (record) => {
+  try {
+    const parsed = JSON.parse(record.pendingAttendanceJson || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const StatRow = ({ summary }) => (
+  <Grid variant="stats">
+    <StatCard label="Total periods" value={summary?.total || 0} icon={<IconClock size={18} />} tone="info" />
+    <StatCard label="Open now" value={summary?.OPEN || 0} icon={<IconClock size={18} />} />
+    <StatCard label="Submitted" value={summary?.SUBMITTED || 0} icon={<IconCheck size={18} />} tone="success" />
+    <StatCard label="Missed" value={summary?.MISSED || 0} icon={<IconAlert size={18} />} tone="danger" />
+    <StatCard label="Correction pending" value={summary?.CORRECTION_PENDING || 0} icon={<IconShield size={18} />} tone="warning" />
+  </Grid>
+);
+
+const RosterModal = ({ open, mode, record, onClose, onDone }) => {
+  const toast = useToast();
+  const [roster, setRoster] = useState(null);
+  const [marks, setMarks] = useState({});
+  const [reason, setReason] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open || !record) return undefined;
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    setReason('');
+    setRoster(null);
+    setMarks({});
+    attendanceApi
+      .roster({
+        semester: record.semester,
+        subjectCode: record.subjectCode,
+        date: record.attendanceDate,
+        section: record.section,
+        periodNumber: record.periodNumber,
+        departmentId: record.departmentId,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setRoster(res.data);
+        const next = {};
+        (res.data?.students || []).forEach((student) => {
+          next[student.registerNumber] = student.status || '';
+        });
+        setMarks(next);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [open, record]);
+
+  const students = useMemo(() => roster?.students || [], [roster]);
+  const counts = useMemo(() => {
+    const values = Object.values(marks);
+    return {
+      present: values.filter((value) => value === 'present').length,
+      absent: values.filter((value) => value === 'absent').length,
+      onDuty: values.filter((value) => value === 'on_duty').length,
+      pending: students.filter((student) => !marks[student.registerNumber]).length,
+    };
+  }, [marks, students]);
+
+  const setAll = (status) => {
+    const next = {};
+    students.forEach((student) => { next[student.registerNumber] = status; });
+    setMarks(next);
+  };
+
+  const submit = async () => {
+    setError('');
+    if (!students.length) {
+      setError('No students are available for this section.');
+      return;
+    }
+    if (counts.pending > 0) {
+      setError('Mark every student as Present, Absent or On Duty before submitting.');
+      return;
+    }
+    if (mode === 'correction' && reason.trim().length < 3) {
+      setError('Explain why the correction is needed (at least 3 characters).');
+      return;
+    }
+    const payload = students.map((student) => ({
+      registerNumber: student.registerNumber,
+      status: marks[student.registerNumber],
+    }));
+    setSaving(true);
+    try {
+      if (mode === 'correction') {
+        await periodAttendanceApi.requestCorrection(record.recordId, { reason: reason.trim(), students: payload });
+        toast.success('Correction requested', 'Your request was sent to the HOD for approval.');
+      } else {
+        await periodAttendanceApi.submit({ recordId: record.recordId, students: payload });
+        toast.success('Attendance submitted', 'The period attendance was saved successfully.');
+      }
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(err.message);
+      toast.error('Could not save attendance', err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title={mode === 'correction' ? 'Request attendance correction' : 'Mark period attendance'}
+      size="wide"
+      onClose={saving ? () => {} : onClose}
+      footer={(
+        <>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>Cancel</button>
+          <button type="button" className="btn btn-primary" onClick={submit} disabled={saving || loading || !students.length}>
+            {saving ? <span className="spinner" /> : null}
+            {mode === 'correction' ? 'Send correction request' : 'Submit attendance'}
+          </button>
+        </>
+      )}
+    >
+      {record ? (
+        <div className="mb-2">
+          <Alert tone="info" title={`${record.subjectCode} - ${record.subjectName || 'Subject'}`}>
+            Semester {record.semester}, section {record.section}, period {record.periodNumber} on {record.attendanceDate}.
+            Deadline: {deadlineText(record)}.
+          </Alert>
+        </div>
+      ) : null}
+      {error ? <div className="mb-2"><Alert tone="error" title="Attendance not saved">{error}</Alert></div> : null}
+      {loading ? <LoadingState label="Loading student roster..." /> : null}
+      {!loading && !students.length && !error ? <EmptyState title="No students found" description="No active students match this semester and section." /> : null}
+      {!loading && students.length ? (
+        <>
+          {mode === 'correction' ? (
+            <TextArea
+              label="Correction reason"
+              required
+              rows={3}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder="Explain why the attendance was not submitted on time"
+            />
+          ) : null}
+          <div className="mark-all-row mt-2">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAll('present')}>Mark all present</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAll('absent')}>Mark all absent</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAll('')}>Clear</button>
+            <span className="summary">
+              {counts.present} present, {counts.absent} absent, {counts.onDuty} on duty, {counts.pending} unmarked
+            </span>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Register number</th>
+                  <th scope="col">Student</th>
+                  <th scope="col">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {students.map((student) => (
+                  <tr key={student.registerNumber}>
+                    <td className="mono">{student.registerNumber}</td>
+                    <td>{student.name}</td>
+                    <td>
+                      <select
+                        className="select"
+                        style={{ minWidth: 130 }}
+                        value={marks[student.registerNumber] || ''}
+                        onChange={(event) => setMarks((current) => ({ ...current, [student.registerNumber]: event.target.value }))}
+                        aria-label={`Attendance for ${student.name}`}
+                      >
+                        <option value="">Select</option>
+                        <option value="present">Present</option>
+                        <option value="absent">Absent</option>
+                        <option value="on_duty">On Duty</option>
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : null}
+    </Modal>
+  );
+};
+
+const SettingsModal = ({ open, settings, onClose, onSaved }) => {
+  const toast = useToast();
+  const [form, setForm] = useState({ submissionWindowMinutes: 0, graceMinutes: 0, reminderMinutes: 10, lookbackDays: 14 });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setError('');
+    setForm({
+      submissionWindowMinutes: Number(settings?.submissionWindowMinutes || 0),
+      graceMinutes: Number(settings?.graceMinutes || 0),
+      reminderMinutes: Number(settings?.reminderMinutes || 10),
+      lookbackDays: Number(settings?.lookbackDays || 14),
+    });
+  }, [open, settings]);
+
+  const save = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      await periodAttendanceApi.saveSettings({
+        ...form,
+        submissionWindowMinutes: Number(form.submissionWindowMinutes),
+        graceMinutes: Number(form.graceMinutes),
+        reminderMinutes: Number(form.reminderMinutes),
+        lookbackDays: Number(form.lookbackDays),
+      });
+      toast.success('Deadline settings saved', 'New periods will use the updated deadline rules.');
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title="Attendance deadline settings"
+      onClose={saving ? () => {} : onClose}
+      footer={(
+        <>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>Cancel</button>
+          <button type="button" className="btn btn-primary" onClick={save} disabled={saving}>
+            {saving ? <span className="spinner" /> : null}Save settings
+          </button>
+        </>
+      )}
+    >
+      {error ? <div className="mb-2"><Alert tone="error" title="Settings not saved">{error}</Alert></div> : null}
+      <div className="form-grid">
+        <TextInput
+          label="Submission window (minutes after class)"
+          type="number" min="0" max="180" value={form.submissionWindowMinutes}
+          onChange={(event) => setForm((current) => ({ ...current, submissionWindowMinutes: event.target.value }))}
+          hint="0 closes the window when the period ends."
+        />
+        <TextInput
+          label="Grace period (minutes)"
+          type="number" min="0" max="180" value={form.graceMinutes}
+          onChange={(event) => setForm((current) => ({ ...current, graceMinutes: event.target.value }))}
+          hint="Extra time granted after the submission window."
+        />
+        <TextInput
+          label="Reminder lead time (minutes)"
+          type="number" min="1" max="180" value={form.reminderMinutes}
+          onChange={(event) => setForm((current) => ({ ...current, reminderMinutes: event.target.value }))}
+          hint="When class-start and deadline reminders are sent."
+        />
+        <TextInput
+          label="Reconciliation lookback (days)"
+          type="number" min="1" max="60" value={form.lookbackDays}
+          onChange={(event) => setForm((current) => ({ ...current, lookbackDays: event.target.value }))}
+          hint="How many past days the automatic checker reviews."
+        />
+      </div>
+      <div className="mt-2">
+        <Alert tone="info" title="Effective deadline">
+          A period closes {Number(form.submissionWindowMinutes) + Number(form.graceMinutes)} minute(s) after its scheduled end time.
+          Reminders are sent {form.reminderMinutes} minute(s) before class start and before the deadline.
+        </Alert>
+      </div>
+    </Modal>
+  );
+};
+
+const DecisionModal = ({ open, record, onClose, onDone }) => {
+  const toast = useToast();
+  const [decision, setDecision] = useState('approve');
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const entries = record ? studentsFrom(record) : [];
+
+  useEffect(() => {
+    if (!open) return;
+    setDecision('approve');
+    setReason('');
+    setError('');
+  }, [open, record]);
+
+  const submit = async () => {
+    if (reason.trim().length < 3) {
+      setError('Explain the decision (at least 3 characters).');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      await periodAttendanceApi.decideCorrection(record.recordId, { decision, reason: reason.trim() });
+      toast.success(
+        decision === 'approve' ? 'Correction approved' : 'Correction rejected',
+        decision === 'approve' ? 'Attendance was saved and the faculty member was notified.' : 'The period remains missed and the faculty member was notified.'
+      );
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title="Review correction request"
+      onClose={saving ? () => {} : onClose}
+      footer={(
+        <>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>Cancel</button>
+          <button type="button" className={`btn ${decision === 'approve' ? 'btn-primary' : 'btn-danger'}`} onClick={submit} disabled={saving}>
+            {saving ? <span className="spinner" /> : null}
+            {decision === 'approve' ? 'Approve correction' : 'Reject correction'}
+          </button>
+        </>
+      )}
+    >
+      {error ? <div className="mb-2"><Alert tone="error" title="Decision not saved">{error}</Alert></div> : null}
+      {record ? (
+        <>
+          <Alert tone="info" title={`${record.subjectCode} - ${record.facultyName || 'Faculty'}`}>
+            Semester {record.semester}, section {record.section}, period {record.periodNumber} on {record.attendanceDate}.
+            Requested on {stampText(record.updatedAt)}.
+          </Alert>
+          <div className="mt-2">
+            <div className="card-subtitle">Faculty reason</div>
+            <p>{record.correctionReason || 'No reason supplied.'}</p>
+          </div>
+          <div className="mt-2">
+            <div className="card-subtitle">Proposed attendance ({entries.length} students)</div>
+            <div className="table-wrap" style={{ maxHeight: 220, overflowY: 'auto' }}>
+              <table className="data-table">
+                <thead>
+                  <tr><th scope="col">Register number</th><th scope="col">Status</th></tr>
+                </thead>
+                <tbody>
+                  {entries.map((entry) => (
+                    <tr key={entry.registerNumber}>
+                      <td className="mono">{entry.registerNumber}</td>
+                      <td><StatusBadge status={entry.status} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : null}
+      <div className="mt-2">
+        <SelectInput
+          label="Decision"
+          value={decision}
+          onChange={(event) => setDecision(event.target.value)}
+          options={[{ value: 'approve', label: 'Approve and save attendance' }, { value: 'reject', label: 'Reject request' }]}
+        />
+        <TextArea
+          label="Decision reason"
+          required
+          rows={3}
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+          placeholder="Explain the decision for the audit trail"
+        />
+      </div>
+    </Modal>
+  );
+};
+
+const ActionButton = ({ record, onMark, onCorrect }) => {
+  if (record.submissionStatus === 'OPEN') {
+    return <button type="button" className="btn btn-primary btn-sm" onClick={() => onMark(record)}>Mark attendance</button>;
+  }
+  if (record.submissionStatus === 'MISSED') {
+    return <button type="button" className="btn btn-secondary btn-sm" onClick={() => onCorrect(record)}>Request correction</button>;
+  }
+  if (record.submissionStatus === 'CORRECTION_PENDING') {
+    return <Badge tone="warning">Awaiting HOD</Badge>;
+  }
+  if (record.submissionStatus === 'SUBMITTED' || record.submissionStatus === 'CORRECTED') {
+    return <span className="card-subtitle">{stampText(record.actualSubmissionTime)}</span>;
+  }
+  return <span className="card-subtitle">{record.submissionStatus === 'UPCOMING' ? 'Not started' : '-'}</span>;
+};
+
+export const StaffPeriodAttendancePage = () => {
+  const [todayData, setTodayData] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [modal, setModal] = useState(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [todayRes, historyRes] = await Promise.all([
+        periodAttendanceApi.today(),
+        periodAttendanceApi.list({ limit: 40 }),
+      ]);
+      setTodayData(todayRes.data);
+      setHistory(historyRes.data || []);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const settings = todayData?.settings;
+  const rows = todayData?.rows || [];
+  const summary = todayData?.summary || {};
+  const openModal = (mode, record) => setModal({ mode, record });
+  const closeModal = () => setModal(null);
+
+  const historyColumns = [
+    { key: 'attendanceDate', header: 'Date', render: (row) => dateText(row.attendanceDate) },
+    { key: 'subject', header: 'Subject', render: (row) => `${row.subjectCode} | Sem ${row.semester} | Sec ${row.section}` },
+    { key: 'period', header: 'Period', render: (row) => slotText(row) },
+    { key: 'status', header: 'Status', render: (row) => <StatusBadge status={row.submissionStatus} /> },
+    { key: 'deadline', header: 'Deadline', render: (row) => deadlineText(row) },
+    { key: 'action', header: 'Action', render: (row) => <ActionButton record={row} onMark={(item) => openModal('submit', item)} onCorrect={(item) => openModal('correction', item)} /> },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="STAFF PERIOD ATTENDANCE"
+        subtitle="Every scheduled period is tracked server-side. Mark attendance inside the window; missed periods need an HOD-approved correction."
+        actions={(
+          <>
+            <button type="button" className="btn btn-secondary" onClick={load} disabled={loading}>
+              <IconRefresh size={16} />Refresh
+            </button>
+          </>
+        )}
+      />
+
+      {error ? <div className="mb-2"><ErrorState title="Could not load period attendance" message={error} onRetry={load} /></div> : null}
+
+      {loading ? <LoadingState label="Loading today's periods..." /> : (
+        <>
+          <div className="mb-2">
+            <StatRow summary={summary} />
+          </div>
+
+          {settings ? (
+            <div className="mb-2">
+              <Alert tone="info" title={`Deadline rule for ${todayData?.date || today()}`}>
+                The attendance window closes {Number(settings.submissionWindowMinutes) + Number(settings.graceMinutes)} minute(s) after each period ends.
+                Reminders are sent {settings.reminderMinutes} minute(s) before class start and before the deadline.
+                Server time: {stampText(todayData?.serverTime)} ({todayData?.timezone || 'Asia/Kolkata'}).
+              </Alert>
+            </div>
+          ) : null}
+
+          <Card>
+            <CardHeader
+              title="Today's periods"
+              subtitle="Only periods that fall on the current day are listed. Cancelled classes are excluded."
+              actions={<Badge tone="info">{rows.length} period(s)</Badge>}
+            />
+            <CardBody tight>
+              <DataTable
+                columns={[
+                  { key: 'subject', header: 'Subject', render: (row) => `${row.subjectCode} | ${row.subjectName || ''}` },
+                  { key: 'class', header: 'Class', render: (row) => `Sem ${row.semester} | Sec ${row.section} | P${row.periodNumber}` },
+                  { key: 'time', header: 'Class time', render: (row) => `${timeText(row.scheduledStartTime)} - ${timeText(row.scheduledEndTime)}` },
+                  { key: 'deadline', header: 'Deadline', render: (row) => deadlineText(row) },
+                  { key: 'status', header: 'Status', render: (row) => <StatusBadge status={row.submissionStatus} /> },
+                  { key: 'action', header: 'Action', render: (row) => <ActionButton record={row} onMark={(item) => openModal('submit', item)} onCorrect={(item) => openModal('correction', item)} /> },
+                ]}
+                rows={rows}
+                keyField="recordId"
+                emptyTitle="No periods scheduled today"
+                emptyDescription="Your timetable has no active periods for today, or today's records have not been generated yet."
+              />
+            </CardBody>
+          </Card>
+
+          <div className="mt-2">
+            <Card>
+              <CardHeader
+                title="Recent attendance history"
+                subtitle="Your latest tracked periods across all statuses."
+                actions={(
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={load} disabled={loading}>
+                    <IconRefresh size={15} />Reload
+                  </button>
+                )}
+              />
+              <CardBody tight>
+                <DataTable
+                  columns={historyColumns}
+                  rows={history}
+                  keyField="recordId"
+                  emptyTitle="No attendance records yet"
+                  emptyDescription="Period records appear here once the timetable is saved and the day begins."
+                />
+              </CardBody>
+            </Card>
+          </div>
+        </>
+      )}
+
+      <RosterModal
+        open={Boolean(modal)}
+        mode={modal?.mode || 'submit'}
+        record={modal?.record || null}
+        onClose={closeModal}
+        onDone={load}
+      />
+    </>
+  );
+};
+
+const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
+  const toast = useToast();
+  const [filters, setFilters] = useState(() => ({
+    from: daysAgo(14),
+    to: today(),
+    status: '',
+    semester: '',
+    section: '',
+    subjectCode: '',
+    facultyId: '',
+    search: '',
+    page: 1,
+    limit: 25,
+  }));
+  const [rows, setRows] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [summary, setSummary] = useState({});
+  const [settings, setSettings] = useState(null);
+  const [facultyOptions, setFacultyOptions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [decisionRecord, setDecisionRecord] = useState(null);
+  const [working, setWorking] = useState(false);
+
+  const updateFilter = (patch) => setFilters((current) => ({ ...current, ...patch, page: 1 }));
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await periodAttendanceApi.list(filters);
+      setRows(res.data || []);
+      setPagination(res.pagination);
+      setSettings(res.raw?.settings || null);
+      setSummary(res.raw?.summary || {});
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [filters]);
+
+  useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    let cancelled = false;
+    facultyApi.list({ limit: 500 })
+      .then((res) => { if (!cancelled) setFacultyOptions(res.data || []); })
+      .catch(() => { if (!cancelled) setFacultyOptions([]); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const exportCsv = async () => {
+    try {
+      const { fileName } = await periodAttendanceApi.exportCsv(filters);
+      toast.success('Export ready', `${fileName} was downloaded.`);
+    } catch (err) {
+      toast.error('Export failed', err.message);
+    }
+  };
+
+  const reconcile = async () => {
+    setWorking(true);
+    try {
+      const res = await periodAttendanceApi.reconcile({ lookbackDays: settings?.lookbackDays });
+      const data = res.data || {};
+      toast.success(
+        'Reconciliation complete',
+        `${data.created || 0} new period(s), ${data.updated || 0} status update(s), ${data.missed || 0} missed.`
+      );
+      await load();
+    } catch (err) {
+      toast.error('Reconciliation failed', err.message);
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const facultyLabel = (row) => row.facultyName || row.facultyId || '-';
+  const actions = (
+    <>
+      <button type="button" className="btn btn-secondary" onClick={load} disabled={loading}>
+        <IconRefresh size={16} />Refresh
+      </button>
+      <button type="button" className="btn btn-secondary" onClick={exportCsv}>
+        <IconDownload size={16} />Export CSV
+      </button>
+      {canConfigure ? (
+        <button type="button" className="btn btn-secondary" onClick={() => setSettingsOpen(true)}>
+          <IconSettings size={16} />Deadline settings
+        </button>
+      ) : null}
+      {canReconcile ? (
+        <button type="button" className="btn btn-primary" onClick={reconcile} disabled={working}>
+          {working ? <span className="spinner" /> : <IconShield size={16} />}Run reconciliation
+        </button>
+      ) : null}
+    </>
+  );
+
+  return (
+    <>
+      <PageHeader title={title} subtitle={subtitle} actions={actions} />
+
+      <Grid variant="stats">
+        <StatCard label="Filtered periods" value={summary.total || 0} icon={<IconFilter size={18} />} tone="info" />
+        <StatCard label="Open" value={summary.OPEN || 0} icon={<IconClock size={18} />} />
+        <StatCard label="Submitted" value={summary.SUBMITTED || 0} icon={<IconCheck size={18} />} tone="success" />
+        <StatCard label="Missed" value={summary.MISSED || 0} icon={<IconAlert size={18} />} tone="danger" />
+        <StatCard label="Correction pending" value={summary.CORRECTION_PENDING || 0} icon={<IconShield size={18} />} tone="warning" />
+      </Grid>
+
+      <Card className="mt-2">
+        <CardHeader title="Filters" subtitle="All filters run on the server and stay inside your department." actions={<button type="button" className="btn btn-ghost btn-sm" onClick={() => setFilters({ from: daysAgo(14), to: today(), status: '', semester: '', section: '', subjectCode: '', facultyId: '', search: '', page: 1, limit: 25 })}>Reset</button>} />
+        <CardBody>
+          <div className="form-grid">
+            <TextInput label="From" type="date" value={filters.from} onChange={(event) => updateFilter({ from: event.target.value })} />
+            <TextInput label="To" type="date" value={filters.to} onChange={(event) => updateFilter({ to: event.target.value })} />
+            <SelectInput label="Status" value={filters.status} onChange={(event) => updateFilter({ status: event.target.value })} placeholder="All statuses" options={STATUS_OPTIONS} />
+            <SelectInput label="Faculty" value={filters.facultyId} onChange={(event) => updateFilter({ facultyId: event.target.value })} placeholder="All faculty"
+              options={facultyOptions.map((item) => ({ value: item.facultyId, label: item.name || item.employeeId || item.facultyId }))} />
+            <SelectInput label="Semester" value={filters.semester} onChange={(event) => updateFilter({ semester: event.target.value })} placeholder="All semesters" options={SEMESTERS} />
+            <SelectInput label="Section" value={filters.section} onChange={(event) => updateFilter({ section: event.target.value })} placeholder="All sections" options={SECTIONS} />
+            <TextInput label="Subject code" value={filters.subjectCode} onChange={(event) => updateFilter({ subjectCode: event.target.value })} placeholder="e.g. CS301" />
+            <div className="span-2">
+              <SearchBar value={filters.search} onChange={(value) => updateFilter({ search: value })} placeholder="Search faculty, subject or status..." />
+            </div>
+          </div>
+          {settings ? (
+            <div className="mt-2">
+              <Alert tone="info" title="Deadline policy">
+                Window: {settings.submissionWindowMinutes} min + {settings.graceMinutes} min grace after each period.
+                Reminder lead time: {settings.reminderMinutes} min. Automatic reconciliation covers {settings.lookbackDays} day(s).
+              </Alert>
+            </div>
+          ) : null}
+        </CardBody>
+      </Card>
+
+      {error ? <div className="mt-2"><ErrorState title="Could not load faculty attendance" message={error} onRetry={load} /></div> : null}
+
+      <div className="mt-2">
+        <Card>
+          <CardHeader
+            title="Period attendance records"
+            subtitle="Submitted, open and missed periods across the filtered range."
+            actions={<Badge tone="info">{pagination?.total || 0} record(s)</Badge>}
+          />
+          <CardBody tight>
+            {loading ? <LoadingState label="Loading period attendance..." /> : (
+              <>
+                <DataTable
+                  columns={[
+                    { key: 'date', header: 'Date', render: (row) => dateText(row.attendanceDate) },
+                    { key: 'faculty', header: 'Faculty', render: facultyLabel },
+                    { key: 'subject', header: 'Subject', render: (row) => `${row.subjectCode} | ${row.subjectName || ''}` },
+                    { key: 'class', header: 'Class', render: (row) => `Sem ${row.semester} | Sec ${row.section} | P${row.periodNumber}` },
+                    { key: 'time', header: 'Time', render: (row) => `${timeText(row.scheduledStartTime)} - ${timeText(row.scheduledEndTime)}` },
+                    { key: 'deadline', header: 'Deadline', render: (row) => deadlineText(row) },
+                    { key: 'status', header: 'Status', render: (row) => <StatusBadge status={row.submissionStatus} /> },
+                    {
+                      key: 'evidence',
+                      header: 'Evidence',
+                      render: (row) => row.actualSubmissionTime
+                        ? `Submitted ${stampText(row.actualSubmissionTime)}`
+                        : row.missedTimestamp ? `Missed ${stampText(row.missedTimestamp)}` : '-',
+                    },
+                    {
+                      key: 'action',
+                      header: 'Action',
+                      render: (row) => row.submissionStatus === 'CORRECTION_PENDING'
+                        ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => setDecisionRecord(row)}>Review</button>
+                        : <span className="card-subtitle">{row.correctionReason ? 'Correction requested' : '-'}</span>,
+                    },
+                  ]}
+                  rows={rows}
+                  keyField="recordId"
+                  emptyTitle="No period attendance found"
+                  emptyDescription="Try widening the date range or clearing the filters."
+                />
+                <div style={{ padding: '0 16px 16px' }}>
+                  <Pagination pagination={pagination} onPageChange={(page) => setFilters((current) => ({ ...current, page }))} />
+                </div>
+              </>
+            )}
+          </CardBody>
+        </Card>
+      </div>
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={load}
+      />
+      <DecisionModal
+        open={Boolean(decisionRecord)}
+        record={decisionRecord}
+        onClose={() => setDecisionRecord(null)}
+        onDone={load}
+      />
+    </>
+  );
+};
+
+export const HodPeriodAttendancePage = () => (
+  <MonitoringView
+    title="FACULTY ATTENDANCE MONITORING"
+    subtitle="Track every faculty period, spot missed deadlines and approve or reject correction requests."
+    canConfigure
+    canReconcile={false}
+  />
+);
+
+export const AdminPeriodAttendancePage = () => (
+  <MonitoringView
+    title="STAFF ATTENDANCE DEADLINE MANAGEMENT"
+    subtitle="Configure deadline rules, reconcile missed periods and export department-wide attendance evidence."
+    canConfigure
+    canReconcile
+  />
+);

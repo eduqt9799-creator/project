@@ -20,7 +20,7 @@
 // ---------------------------------------------------------------- settings
 
 var SETTINGS = {
-  SPREADSHEET_ID: '1XN-TcJCPgFFpexcCdFuz9jmf-T4NZx1h2RZ5KxaTu-aSVkVbqs0sbFso',
+  SPREADSHEET_ID: '',
   API_KEY: '',
 };
 
@@ -41,8 +41,10 @@ var SINGLE_DEPARTMENT = {
 /** Every table whose rows carry departmentId/departmentName columns. */
 var DEPARTMENT_OWNED_TABLES = [
   'Students', 'Users', 'Faculty', 'HODs', 'Subjects', 'Attendance',
-  'AttendanceSessions', 'SubjectAllocations', 'Materials', 'Assignments',
-  'AssignmentSubmissions', 'Marks', 'Timetable', 'Exams', 'Announcements',
+  'AttendanceSessions', 'AttendancePdfs', 'FacultyPeriodAttendance',
+  'AttendanceAuditLogs', 'AttendanceSettings', 'SubjectAllocations',
+  'Materials', 'Assignments', 'AssignmentSubmissions', 'Marks', 'Timetable',
+  'Exams', 'Announcements',
 ];
 
 // ------------------------------------------------------------------ schema
@@ -89,6 +91,26 @@ var SCHEMA = {
     'sourceUpdatedAt', 'subjectCode', 'date', 'periodNumber', 'semester',
     'section', 'generatedBy', 'generatedByName', 'generatedAt',
   ],
+  FacultyPeriodAttendance: [
+    'recordId', 'facultyId', 'facultyName', 'timetableId', 'subjectId',
+    'subjectCode', 'subjectName', 'semester', 'section', 'periodNumber',
+    'attendanceDate', 'scheduledStartTime', 'scheduledEndTime',
+    'submissionDeadline', 'actualSubmissionTime', 'missedTimestamp',
+    'submissionStatus', 'departmentId', 'departmentCode', 'departmentName',
+    'createdAt', 'updatedAt', 'originalStatus', 'correctionReason',
+    'pendingAttendanceJson', 'correctionDecisionReason', 'correctedBy',
+    'correctedByName', 'correctedAt',
+  ],
+  AttendanceAuditLogs: [
+    'logId', 'recordId', 'action', 'previousStatus', 'newStatus', 'performedBy',
+    'performedByName', 'performedByRole', 'reason', 'departmentId',
+    'departmentCode', 'timestamp',
+  ],
+  AttendanceSettings: [
+    'settingsId', 'departmentId', 'departmentCode', 'departmentName',
+    'submissionWindowMinutes', 'graceMinutes', 'reminderMinutes', 'lookbackDays',
+    'updatedBy', 'createdAt', 'updatedAt',
+  ],
   SubjectAllocations: [
     'allocationId', 'departmentId', 'departmentName', 'semester', 'subjectCode',
     'subjectName', 'facultyId', 'facultyName', 'assignedDate', 'assignedBy',
@@ -120,6 +142,7 @@ var SCHEMA = {
     'timetableId', 'day', 'startTime', 'endTime', 'subjectCode', 'subjectName',
     'semester', 'facultyName', 'departmentId', 'departmentName',
     'createdAt', 'updatedAt', 'section', 'periodNumber', 'facultyId', 'updatedBy',
+    'status',
   ],
   Exams: [
     'examId', 'examName', 'examType', 'subjectCode', 'subjectName', 'semester',
@@ -133,7 +156,8 @@ var SCHEMA = {
   ],
   Notifications: [
     'notificationId', 'userId', 'title', 'message', 'type', 'isRead', 'readAt',
-    'createdAt', 'link', 'entityType', 'entityId',
+    'createdAt', 'link', 'entityType', 'entityId', 'recipientRole',
+    'eventType', 'relatedRecordId', 'readStatus',
   ],
   AuditLog: [
     'auditId', 'action', 'resource', 'recordId', 'performedBy',
@@ -151,6 +175,9 @@ var PK = {
   Attendance: 'attendanceId',
   AttendanceSessions: 'sessionId',
   AttendancePdfs: 'pdfId',
+  FacultyPeriodAttendance: 'recordId',
+  AttendanceAuditLogs: 'logId',
+  AttendanceSettings: 'settingsId',
   SubjectAllocations: 'allocationId',
   Materials: 'materialId',
   Assignments: 'assignmentId',
@@ -173,6 +200,9 @@ var ID_PREFIX = {
   Attendance: 'ATT',
   AttendanceSessions: 'ATS',
   AttendancePdfs: 'PDF',
+  FacultyPeriodAttendance: 'FPA',
+  AttendanceAuditLogs: 'FAL',
+  AttendanceSettings: 'FAS',
   SubjectAllocations: 'ALC',
   Materials: 'MAT',
   Assignments: 'ASG',
@@ -215,6 +245,12 @@ var TABLE_BY_RESOURCE = {
   attendance_sessions: 'AttendanceSessions',
   attendance_pdf: 'AttendancePdfs',
   attendance_pdfs: 'AttendancePdfs',
+  faculty_period_attendance: 'FacultyPeriodAttendance',
+  faculty_period_attendances: 'FacultyPeriodAttendance',
+  attendance_audit_log: 'AttendanceAuditLogs',
+  attendance_audit_logs: 'AttendanceAuditLogs',
+  attendance_setting: 'AttendanceSettings',
+  attendance_settings: 'AttendanceSettings',
   material: 'Materials',
   materials: 'Materials',
   assignment: 'Assignments',
@@ -242,6 +278,9 @@ var DEPARTMENT_FIELD = {
   Subjects: 'departmentId',
   Attendance: 'departmentId',
   AttendanceSessions: 'departmentId',
+  FacultyPeriodAttendance: 'departmentId',
+  AttendanceAuditLogs: 'departmentId',
+  AttendanceSettings: 'departmentId',
   SubjectAllocations: 'departmentId',
   Materials: 'departmentId',
   Assignments: 'departmentId',
@@ -265,13 +304,15 @@ function setting_(name) {
 
 function getSpreadsheet_() {
   var id = setting_('SPREADSHEET_ID');
-  if (!id) {
-    throw new Error(
-      'Spreadsheet entity is required. Set the SPREADSHEET_ID Script Property, ' +
-        'or fill in SETTINGS.SPREADSHEET_ID in Code.gs.'
-    );
-  }
-  return SpreadsheetApp.openById(id);
+  if (id) return SpreadsheetApp.openById(id);
+
+  var active = SpreadsheetApp.getActiveSpreadsheet();
+  if (active) return active;
+
+  throw new Error(
+    'Spreadsheet is not connected. Set the SPREADSHEET_ID Script Property, ' +
+      'or bind this script to the target spreadsheet.'
+  );
 }
 
 function getSheet_(table) {
@@ -1682,6 +1723,61 @@ function fail_(error) {
   return json_({ success: false, message: message, error: message });
 }
 
+/**
+ * Idempotent save for tracked timetable periods.
+ *
+ * One row exists per (timetableId, attendanceDate, section, periodNumber), so a
+ * retry from the backend or the reconciliation job can never duplicate a period.
+ * When the timetable slot changes subject or faculty the same row is updated.
+ */
+function saveFacultyPeriodAttendance_(body, actor) {
+  var records = Array.isArray(body.records) ? body.records : [body.record || {}];
+  var saved = [];
+
+  records.forEach(function (record) {
+    if (!record || typeof record !== 'object') return;
+    assertDepartment_('FacultyPeriodAttendance', record, null, actor);
+    saved.push(upsertBy_('FacultyPeriodAttendance', [
+      'timetableId', 'attendanceDate', 'section', 'periodNumber',
+    ], record));
+  });
+
+  return saved;
+}
+
+/** Locked single-row update used for status changes from reconciliation. */
+function updateFacultyPeriodAttendance_(body, actor) {
+  var id = String(body.id || '').trim();
+  if (!id) throw new Error('A period attendance recordId is required.');
+  assertDepartment_('FacultyPeriodAttendance', body.record || {}, id, actor);
+  var updated = updateRow_('FacultyPeriodAttendance', id, body.record || {});
+  if (!updated) throw new Error('No FacultyPeriodAttendance row with id ' + id + '.');
+  return updated;
+}
+
+/** Batch status updates for one reconciliation pass, under a single lock. */
+function bulkUpdateFacultyPeriodAttendance_(body, actor) {
+  var items = Array.isArray(body.records) ? body.records : [];
+  var saved = [];
+  items.forEach(function (item) {
+    if (!item || !String(item.id || '').trim()) return;
+    assertDepartment_('FacultyPeriodAttendance', item.record || {}, item.id, actor);
+    var updated = updateRow_('FacultyPeriodAttendance', item.id, item.record || {});
+    if (updated) saved.push(updated);
+  });
+  return saved;
+}
+
+/** One settings row per department; a later save updates instead of appending. */
+function saveAttendanceSettings_(body, actor) {
+  var record = body.record || {};
+  if (!String(record.departmentId || '').trim()) {
+    throw new Error('Attendance settings require a departmentId.');
+  }
+  assertDepartment_('AttendanceSettings', record, null, actor);
+  return upsertBy_('AttendanceSettings', ['departmentId'], record);
+}
+
 function doGet(e) {
   try {
     var params = (e && e.parameter) || {};
@@ -1754,6 +1850,30 @@ function doPost(e) {
       });
       notifyAttendanceStudents_(saved);
       return ok_('Attendance saved for ' + saved.length + ' row(s).', saved);
+    }
+
+    if (action === 'save_faculty_period_attendance') {
+      return ok_('Period attendance records saved.', withLock_(function () {
+        return saveFacultyPeriodAttendance_(body, actor);
+      }));
+    }
+
+    if (action === 'update_faculty_period_attendance') {
+      return ok_('Period attendance record updated.', withLock_(function () {
+        return updateFacultyPeriodAttendance_(body, actor);
+      }));
+    }
+
+    if (action === 'bulk_update_faculty_period_attendance') {
+      return ok_('Period attendance records updated.', withLock_(function () {
+        return bulkUpdateFacultyPeriodAttendance_(body, actor);
+      }));
+    }
+
+    if (action === 'save_attendance_settings') {
+      return ok_('Attendance settings saved.', withLock_(function () {
+        return saveAttendanceSettings_(body, actor);
+      }));
     }
 
     if (action === 'save_attendance_session') {

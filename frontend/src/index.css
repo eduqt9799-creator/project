@@ -319,6 +319,7 @@ table.data-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
 .badge-warning { background: var(--warning-50); color: var(--warning-700); }
 .badge-info { background: var(--info-50); color: var(--brand-700); }
 .badge-neutral { background: var(--ink-100); color: var(--ink-600); }
+.badge-purple { background: #f5f3ff; color: #6d28d9; }
 .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
 /* states */

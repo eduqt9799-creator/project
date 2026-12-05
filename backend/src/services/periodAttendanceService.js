@@ -1,0 +1,1369 @@
+const crypto = require('crypto');
+const dataService = require('./dataService');
+const appsScript = require('./appsScriptClient');
+const cacheEpoch = require('./cacheEpoch');
+const { SINGLE_DEPARTMENT } = require('../config/department');
+const { ApiError, badRequest, forbidden, notFound } = require('../middleware/error');
+const { resolveFacultyRow, allocationsFor } = require('../utils/facultyScope');
+const { byRegisterNumber } = require('../utils/naturalSort');
+
+const TZ = process.env.ATTENDANCE_TIMEZONE || 'Asia/Kolkata';
+const IST_OFFSET = '+05:30';
+const VALID_MARKS = ['present', 'absent', 'on_duty'];
+
+const STATUS = {
+  UPCOMING: 'UPCOMING',
+  OPEN: 'OPEN',
+  SUBMITTED: 'SUBMITTED',
+  MISSED: 'MISSED',
+  CORRECTION_PENDING: 'CORRECTION_PENDING',
+  CORRECTED: 'CORRECTED',
+  CANCELLED: 'CANCELLED',
+};
+
+const TERMINAL = new Set([STATUS.SUBMITTED, STATUS.CORRECTED, STATUS.CANCELLED]);
+const DEFAULT_SETTINGS = {
+  submissionWindowMinutes: Number(process.env.PERIOD_ATTENDANCE_WINDOW_MINUTES || 0),
+  graceMinutes: Number(process.env.PERIOD_ATTENDANCE_GRACE_MINUTES || 0),
+  reminderMinutes: Number(process.env.PERIOD_ATTENDANCE_REMINDER_MINUTES || 10),
+  lookbackDays: Number(process.env.PERIOD_ATTENDANCE_LOOKBACK_DAYS || 14),
+};
+
+const conflict = (message) => new ApiError(409, message);
+const nowIso = () => new Date().toISOString();
+const trim = (value) => String(value === null || value === undefined ? '' : value).trim();
+const upper = (value) => trim(value).toUpperCase();
+const sectionOf = (value) => upper(value) || 'A';
+const numeric = (value, fallback = 0) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const WEEKDAY_BY_SHORT = {
+  Mon: 'Monday',
+  Tue: 'Tuesday',
+  Wed: 'Wednesday',
+  Thu: 'Thursday',
+  Fri: 'Friday',
+  Sat: 'Saturday',
+  Sun: 'Sunday',
+};
+
+const istFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: TZ,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  weekday: 'short',
+});
+
+const istParts = (date = new Date()) => {
+  const parts = istFormatter.formatToParts(date).reduce((acc, part) => {
+    if (part.type !== 'literal') acc[part.type] = part.value;
+    return acc;
+  }, {});
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${parts.hour}:${parts.minute}:${parts.second}`,
+    weekday: WEEKDAY_BY_SHORT[parts.weekday] || '',
+  };
+};
+
+const istAt = (dateStr, timeStr) => {
+  const date = trim(dateStr);
+  const time = trim(timeStr);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return null;
+  const value = new Date(`${date}T${time}:00${IST_OFFSET}`);
+  return Number.isNaN(value.getTime()) ? null : value;
+};
+
+const shiftDate = (dateStr, days) => {
+  const base = istAt(dateStr, '12:00');
+  if (!base) return dateStr;
+  return istParts(new Date(base.getTime() + days * 86400000)).date;
+};
+
+const istLabel = (iso) => {
+  const value = iso ? new Date(iso) : null;
+  if (!value || Number.isNaN(value.getTime())) return '';
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: TZ,
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(value);
+};
+
+const deadlineFor = (dateStr, endTime, settings) => {
+  const end = istAt(dateStr, endTime);
+  if (!end) return '';
+  const extra = numeric(settings && settings.submissionWindowMinutes) + numeric(settings && settings.graceMinutes);
+  return new Date(end.getTime() + extra * 60000).toISOString();
+};
+
+const startFor = (record) => istAt(record.attendanceDate, record.scheduledStartTime);
+
+const deadlineOf = (record, settings) => {
+  const stored = trim(record.submissionDeadline);
+  if (stored) {
+    const value = new Date(stored);
+    if (!Number.isNaN(value.getTime())) return value;
+  }
+  const computed = deadlineFor(record.attendanceDate, record.scheduledEndTime, settings);
+  return computed ? new Date(computed) : null;
+};
+
+const normalizeRecord = (row) => {
+  if (!row || typeof row !== 'object') return row;
+  return {
+    ...row,
+    recordId: trim(row.recordId),
+    facultyId: trim(row.facultyId),
+    facultyName: trim(row.facultyName),
+    timetableId: trim(row.timetableId),
+    subjectId: trim(row.subjectId),
+    subjectCode: upper(row.subjectCode),
+    subjectName: trim(row.subjectName),
+    semester: numeric(row.semester),
+    section: sectionOf(row.section),
+    periodNumber: numeric(row.periodNumber),
+    attendanceDate: trim(row.attendanceDate).slice(0, 10),
+    scheduledStartTime: trim(row.scheduledStartTime),
+    scheduledEndTime: trim(row.scheduledEndTime),
+    submissionDeadline: trim(row.submissionDeadline),
+    actualSubmissionTime: trim(row.actualSubmissionTime),
+    missedTimestamp: trim(row.missedTimestamp),
+    submissionStatus: upper(row.submissionStatus),
+    departmentId: trim(row.departmentId) || SINGLE_DEPARTMENT.departmentId,
+    departmentCode: trim(row.departmentCode) || SINGLE_DEPARTMENT.departmentCode,
+    departmentName: trim(row.departmentName) || SINGLE_DEPARTMENT.departmentName,
+    correctionReason: trim(row.correctionReason),
+    pendingAttendanceJson: trim(row.pendingAttendanceJson),
+    correctionDecisionReason: trim(row.correctionDecisionReason),
+    correctedBy: trim(row.correctedBy),
+    correctedByName: trim(row.correctedByName),
+    correctedAt: trim(row.correctedAt),
+    originalStatus: upper(row.originalStatus),
+  };
+};
+
+const recordKeyOf = (row) =>
+  [trim(row.timetableId), trim(row.attendanceDate).slice(0, 10), sectionOf(row.section), numeric(row.periodNumber)].join('|');
+
+const recordIdFor = (row) => {
+  const seed = [SINGLE_DEPARTMENT.departmentId, trim(row.timetableId), trim(row.attendanceDate), sectionOf(row.section), numeric(row.periodNumber), upper(row.subjectCode)].join('|');
+  return `FPA-${crypto.createHash('sha1').update(seed).digest('hex').slice(0, 16).toUpperCase()}`;
+};
+
+const isCancelled = (row) => ['inactive', 'cancelled', 'canceled', 'suspended'].includes(trim(row && row.status).toLowerCase());
+
+const statusFor = (record, now = new Date(), settings = DEFAULT_SETTINGS) => {
+  const raw = upper(record.submissionStatus);
+  if (raw === STATUS.CANCELLED || raw === STATUS.SUBMITTED || raw === STATUS.CORRECTED || raw === STATUS.CORRECTION_PENDING) return raw;
+  if (raw === STATUS.MISSED) return STATUS.MISSED;
+  const start = startFor(record);
+  const deadline = deadlineOf(record, settings);
+  if (!start || !deadline) return raw || STATUS.OPEN;
+  if (now.getTime() < start.getTime()) return STATUS.UPCOMING;
+  if (now.getTime() <= deadline.getTime()) return STATUS.OPEN;
+  return STATUS.MISSED;
+};
+
+const present = (record, now = new Date(), settings = DEFAULT_SETTINGS) => {
+  const deadline = deadlineOf(record, settings);
+  const status = statusFor(record, now, settings);
+  return {
+    ...record,
+    submissionStatus: status,
+    status,
+    isMissed: status === STATUS.MISSED,
+    isActionable: status === STATUS.OPEN || status === STATUS.UPCOMING,
+    deadlineLabel: deadline ? istLabel(deadline.toISOString()) : '',
+    startLabel: record.attendanceDate && record.scheduledStartTime ? `${record.attendanceDate} ${record.scheduledStartTime}` : '',
+  };
+};
+
+const settingsFor = async (departmentId) => {
+  const dept = trim(departmentId) || SINGLE_DEPARTMENT.departmentId;
+  let rows = [];
+  try {
+    rows = await dataService.attendanceSettings();
+  } catch (error) {
+    rows = [];
+  }
+  const found = rows.find((row) => trim(row.departmentId) === dept || trim(row.departmentCode) === dept) || {};
+  return {
+    settingsId: trim(found.settingsId),
+    departmentId: dept,
+    departmentCode: trim(found.departmentCode) || SINGLE_DEPARTMENT.departmentCode,
+    departmentName: trim(found.departmentName) || SINGLE_DEPARTMENT.departmentName,
+    submissionWindowMinutes: numeric(found.submissionWindowMinutes, DEFAULT_SETTINGS.submissionWindowMinutes),
+    graceMinutes: numeric(found.graceMinutes, DEFAULT_SETTINGS.graceMinutes),
+    reminderMinutes: numeric(found.reminderMinutes, DEFAULT_SETTINGS.reminderMinutes),
+    lookbackDays: Math.max(1, numeric(found.lookbackDays, DEFAULT_SETTINGS.lookbackDays)),
+  };
+};
+
+const saveSettings = async (input, user, actor) => {
+  const dept = trim(input.departmentId) || (user.role === 'admin' ? SINGLE_DEPARTMENT.departmentId : user.departmentId) || SINGLE_DEPARTMENT.departmentId;
+  const record = {
+    departmentId: dept,
+    departmentCode: SINGLE_DEPARTMENT.departmentCode,
+    departmentName: SINGLE_DEPARTMENT.departmentName,
+    submissionWindowMinutes: numeric(input.submissionWindowMinutes, DEFAULT_SETTINGS.submissionWindowMinutes),
+    graceMinutes: numeric(input.graceMinutes, DEFAULT_SETTINGS.graceMinutes),
+    reminderMinutes: numeric(input.reminderMinutes, DEFAULT_SETTINGS.reminderMinutes),
+    lookbackDays: Math.max(1, numeric(input.lookbackDays, DEFAULT_SETTINGS.lookbackDays)),
+    updatedBy: user.userId,
+  };
+  const result = await appsScript.post('save_attendance_settings', { record }, actor);
+  await settingsFor(dept);
+  return result.data;
+};
+
+const isManager = (user) => ['hod', 'admin'].includes(trim(user && user.role).toLowerCase());
+
+const managerDepartment = (user, input = {}) => {
+  if (!isManager(user)) throw forbidden('Only the HOD or an admin can manage staff periods.');
+  const role = trim(user.role).toLowerCase();
+  return role === 'admin'
+    ? trim(input.departmentId) || SINGLE_DEPARTMENT.departmentId
+    : trim(user.departmentId) || SINGLE_DEPARTMENT.departmentId;
+};
+
+const timeValue = (time) => trim(time);
+const overlaps = (startA, endA, startB, endB) =>
+  timeValue(startA) < timeValue(endB) && timeValue(startB) < timeValue(endA);
+
+const createPeriod = async ({ input = {}, user, actor }) => {
+  const departmentId = managerDepartment(user, input);
+  const attendanceDate = trim(input.attendanceDate || input.date);
+  const semester = numeric(input.semester);
+  const section = sectionOf(input.section);
+  const periodNumber = numeric(input.periodNumber);
+  const subjectCode = upper(input.subjectCode);
+  const facultyId = trim(input.facultyId);
+  const scheduledStartTime = trim(input.scheduledStartTime || input.startTime);
+  const scheduledEndTime = trim(input.scheduledEndTime || input.endTime);
+
+  const fields = {};
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(attendanceDate) || !istAt(attendanceDate, '12:00')) fields.attendanceDate = 'Select a valid date';
+  if (!Number.isInteger(semester) || semester < 1 || semester > 8) fields.semester = 'Select a semester between 1 and 8';
+  if (!/^[A-Z0-9]{1,3}$/.test(section)) fields.section = 'Select a section';
+  if (!Number.isInteger(periodNumber) || periodNumber < 1 || periodNumber > 20) fields.periodNumber = 'Period must be between 1 and 20';
+  if (!subjectCode) fields.subjectCode = 'Select a subject';
+  if (!facultyId) fields.facultyId = 'Select a faculty member';
+  const startAt = istAt(attendanceDate, scheduledStartTime);
+  const endAt = istAt(attendanceDate, scheduledEndTime);
+  if (!startAt) fields.scheduledStartTime = 'Use HH:MM (24-hour)';
+  if (!endAt) fields.scheduledEndTime = 'Use HH:MM (24-hour)';
+  if (startAt && endAt && endAt.getTime() <= startAt.getTime()) fields.scheduledEndTime = 'End time must be after the start time';
+  if (Object.keys(fields).length) throw badRequest('Please correct the highlighted fields.', fields);
+
+  const [subjects, faculty, timetable, records, settings] = await Promise.all([
+    dataService.subjects(),
+    dataService.faculty(),
+    dataService.timetable(),
+    dataService.facultyPeriodAttendance(),
+    settingsFor(departmentId),
+  ]);
+
+  const subject = subjects.find(
+    (row) =>
+      upper(row.subjectCode) === subjectCode &&
+      numeric(row.semester) === semester &&
+      (!trim(row.departmentId) || trim(row.departmentId) === departmentId)
+  );
+  if (!subject) throw badRequest('That subject does not exist for the selected semester.', { subjectCode: 'Unknown subject' });
+
+  const person = faculty.find(
+    (row) =>
+      trim(row.facultyId) === facultyId &&
+      trim(row.status || 'active').toLowerCase() === 'active' &&
+      (!trim(row.departmentId) || trim(row.departmentId) === departmentId)
+  );
+  if (!person) throw badRequest('Select an active faculty member in this department.', { facultyId: 'Unknown faculty' });
+
+  const existing = records.find(
+    (row) =>
+      trim(row.attendanceDate).slice(0, 10) === attendanceDate &&
+      sectionOf(row.section) === section &&
+      numeric(row.periodNumber) === periodNumber
+  );
+  if (existing) {
+    throw conflict(`A period already exists for section ${section}, period ${periodNumber} on ${attendanceDate}. Delete it before creating another.`);
+  }
+
+  const { weekday } = istParts(istAt(attendanceDate, '12:00'));
+  const timetableConflict = timetable.find(
+    (row) =>
+      trim(row.day) === weekday &&
+      !isCancelled(row) &&
+      sectionOf(row.section) === section &&
+      overlaps(row.startTime, row.endTime, scheduledStartTime, scheduledEndTime)
+  );
+  if (timetableConflict) {
+    throw conflict(`The timetable already has a class for section ${section} at that time (${timetableConflict.startTime}-${timetableConflict.endTime}).`);
+  }
+
+  const now = new Date();
+  const candidate = {
+    recordId: '',
+    timetableId: trim(input.timetableId) || `MANUAL|${departmentId}|${attendanceDate}|${section}|${periodNumber}`,
+    facultyId: trim(person.facultyId),
+    facultyName: trim(person.name),
+    subjectId: trim(subject.subjectId),
+    subjectCode,
+    subjectName: trim(subject.subjectName),
+    semester,
+    section,
+    periodNumber,
+    attendanceDate,
+    scheduledStartTime,
+    scheduledEndTime,
+    submissionDeadline: deadlineFor(attendanceDate, scheduledEndTime, settings),
+    actualSubmissionTime: '',
+    missedTimestamp: '',
+    submissionStatus: '',
+    departmentId,
+    departmentCode: trim(subject.departmentCode) || SINGLE_DEPARTMENT.departmentCode,
+    departmentName: trim(subject.departmentName) || SINGLE_DEPARTMENT.departmentName,
+    originalStatus: '',
+    correctionReason: '',
+    pendingAttendanceJson: '',
+    correctionDecisionReason: '',
+    correctedBy: '',
+    correctedByName: '',
+    correctedAt: '',
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
+  candidate.recordId = recordIdFor(candidate);
+  candidate.submissionStatus = statusFor(candidate, now, settings);
+
+  const result = await appsScript.post('save_faculty_period_attendance', { records: [candidate] }, actor);
+  const saved = normalizeRecord((result.data && result.data[0]) || candidate);
+  await recordAudit({
+    record: saved,
+    action: 'manager_create_period',
+    previousStatus: '',
+    newStatus: saved.submissionStatus,
+    user,
+    actor,
+    reason: `Period added for ${saved.facultyName || saved.facultyId}`,
+  });
+
+  const index = await loadNotificationIndex();
+  const ctx = { users: await dataService.users().catch(() => []), faculty: await dataService.faculty().catch(() => []) };
+  notifyRecord(
+    index,
+    saved,
+    ctx,
+    'PERIOD_ASSIGNED',
+    'New period added to your attendance',
+    `${saved.subjectCode} semester ${saved.semester} section ${saved.section} period ${saved.periodNumber} was added for ${saved.attendanceDate}.`,
+    'info'
+  );
+  await flushNotifications(index, actor);
+
+  return present(saved, now, settings);
+};
+
+const updatePeriod = async ({ record, input = {}, user, actor }) => {
+  managerDepartment(user, input);
+  const status = upper(record.submissionStatus);
+  if ([STATUS.SUBMITTED, STATUS.CORRECTED, STATUS.CORRECTION_PENDING, STATUS.CANCELLED].includes(status)) {
+    throw conflict('Only upcoming, open or missed periods can be edited. Cancel or delete this record first.');
+  }
+
+  const departmentId = trim(record.departmentId) || SINGLE_DEPARTMENT.departmentId;
+  const facultyId = trim(input.facultyId) || trim(record.facultyId);
+  const scheduledStartTime = trim(input.scheduledStartTime || input.startTime) || trim(record.scheduledStartTime);
+  const scheduledEndTime = trim(input.scheduledEndTime || input.endTime) || trim(record.scheduledEndTime);
+  const startAt = istAt(record.attendanceDate, scheduledStartTime);
+  const endAt = istAt(record.attendanceDate, scheduledEndTime);
+  const fields = {};
+  if (!facultyId) fields.facultyId = 'Select a faculty member';
+  if (!startAt) fields.scheduledStartTime = 'Use HH:MM (24-hour)';
+  if (!endAt) fields.scheduledEndTime = 'Use HH:MM (24-hour)';
+  if (startAt && endAt && endAt.getTime() <= startAt.getTime()) fields.scheduledEndTime = 'End time must be after the start time';
+  if (Object.keys(fields).length) throw badRequest('Please correct the highlighted fields.', fields);
+
+  const [faculty, settings] = await Promise.all([dataService.faculty(), settingsFor(departmentId)]);
+  const person = faculty.find(
+    (row) =>
+      trim(row.facultyId) === facultyId &&
+      trim(row.status || 'active').toLowerCase() === 'active' &&
+      (!trim(row.departmentId) || trim(row.departmentId) === departmentId)
+  );
+  if (!person) throw badRequest('Select an active faculty member in this department.', { facultyId: 'Unknown faculty' });
+
+  const patch = {
+    facultyId: trim(person.facultyId),
+    facultyName: trim(person.name),
+    scheduledStartTime,
+    scheduledEndTime,
+    submissionDeadline: deadlineFor(record.attendanceDate, scheduledEndTime, settings),
+    updatedAt: nowIso(),
+  };
+  const candidate = { ...record, ...patch, submissionStatus: '' };
+  patch.submissionStatus = statusFor(candidate, new Date(), settings);
+
+  const updated = await updateRecord(record, patch, actor);
+  await recordAudit({
+    record: updated,
+    action: 'manager_update_period',
+    previousStatus: status,
+    newStatus: updated.submissionStatus,
+    user,
+    actor,
+    reason: `Period details updated${person.facultyId !== record.facultyId ? `; reassigned to ${person.name}` : ''}`,
+  });
+  return present(updated, new Date(), settings);
+};
+
+const cancelPeriod = async ({ record, reason, user, actor }) => {
+  managerDepartment(user);
+  const status = upper(record.submissionStatus);
+  if (status === STATUS.CANCELLED) throw conflict('This period is already cancelled.');
+  const updated = await updateRecord(
+    record,
+    { submissionStatus: STATUS.CANCELLED, updatedAt: nowIso() },
+    actor
+  );
+  await recordAudit({
+    record: updated,
+    action: 'manager_cancel_period',
+    previousStatus: status,
+    newStatus: STATUS.CANCELLED,
+    user,
+    actor,
+    reason: trim(reason) || 'Period cancelled by management',
+  });
+  return present(updated, new Date(), await settingsFor(updated.departmentId));
+};
+
+const deletePeriod = async ({ record, user, actor }) => {
+  managerDepartment(user);
+  await appsScript.post('delete_faculty_period_attendances', { id: record.recordId }, actor);
+  await recordAudit({
+    record,
+    action: 'manager_delete_period',
+    previousStatus: record.submissionStatus,
+    newStatus: 'DELETED',
+    user,
+    actor,
+    reason: 'Period deleted by management',
+  });
+  return { recordId: record.recordId };
+};
+
+const periodNumbersFor = (rows) => {
+  const groups = new Map();
+  rows.forEach((row) => {
+    const key = [numeric(row.semester), sectionOf(row.section), trim(row.departmentId), trim(row.day)].join('|');
+    if (!groups.has(key)) groups.set(key, new Set());
+    if (row.startTime) groups.get(key).add(trim(row.startTime));
+  });
+  const positions = new Map();
+  groups.forEach((times, key) => {
+    [...times]
+      .sort((a, b) => a.localeCompare(b))
+      .forEach((time, index) => positions.set(`${key}|${time}`, index + 1));
+  });
+  return positions;
+};
+
+const facultyForSlot = (row, facultyRows, allocations) => {
+  let id = trim(row.facultyId);
+  let rowFaculty = id ? facultyRows.find((f) => trim(f.facultyId) === id) : null;
+  if (!rowFaculty && !id) {
+    const code = upper(row.subjectCode);
+    const allocation = allocations.find(
+      (a) =>
+        upper(a.subjectCode) === code &&
+        numeric(a.semester) === numeric(row.semester) &&
+        trim(a.status || 'active').toLowerCase() === 'active' &&
+        trim(a.facultyId)
+    );
+    if (allocation) {
+      id = trim(allocation.facultyId);
+      rowFaculty = facultyRows.find((f) => trim(f.facultyId) === id) || null;
+    }
+  }
+  if (!rowFaculty && row.facultyName) {
+    rowFaculty = facultyRows.find((f) => trim(f.name).toLowerCase() === trim(row.facultyName).toLowerCase()) || null;
+    id = rowFaculty ? trim(rowFaculty.facultyId) : id;
+  }
+  return {
+    facultyId: id,
+    facultyName: rowFaculty ? trim(rowFaculty.name) : trim(row.facultyName),
+  };
+};
+
+const buildCandidates = ({ date, timetable, subjects, allocations, faculty, now }) => {
+  const dayDate = istAt(date, '12:00');
+  const { weekday } = istParts(dayDate || now);
+  const rows = timetable.filter((row) => {
+    if (trim(row.day) !== weekday) return false;
+    if (isCancelled(row)) return false;
+    if (trim(row.departmentId) && trim(row.departmentId) !== SINGLE_DEPARTMENT.departmentId) return false;
+    const createdOn = trim(row.createdAt).slice(0, 10);
+    if (createdOn && createdOn > date) return false;
+    const start = istAt(date, trim(row.startTime));
+    const end = istAt(date, trim(row.endTime));
+    return Boolean(start && end && end.getTime() > start.getTime());
+  });
+  const positions = periodNumbersFor(rows);
+  return rows.map((row) => {
+    const section = sectionOf(row.section);
+    const periodNumber =
+      numeric(row.periodNumber) ||
+      positions.get([numeric(row.semester), section, trim(row.departmentId), trim(row.day), trim(row.startTime)].join('|')) ||
+      0;
+    const subject = subjects.find(
+      (s) => upper(s.subjectCode) === upper(row.subjectCode) && numeric(s.semester) === numeric(row.semester)
+    );
+    const person = facultyForSlot(row, faculty, allocations);
+    return {
+      timetableId: trim(row.timetableId),
+      subjectId: subject ? trim(subject.subjectId) : '',
+      subjectCode: upper(row.subjectCode),
+      subjectName: trim(row.subjectName) || (subject ? trim(subject.subjectName) : ''),
+      semester: numeric(row.semester),
+      section,
+      periodNumber,
+      facultyId: person.facultyId,
+      facultyName: person.facultyName,
+      attendanceDate: date,
+      scheduledStartTime: trim(row.startTime),
+      scheduledEndTime: trim(row.endTime),
+      departmentId: trim(row.departmentId) || SINGLE_DEPARTMENT.departmentId,
+      departmentCode: SINGLE_DEPARTMENT.departmentCode,
+      departmentName: trim(row.departmentName) || SINGLE_DEPARTMENT.departmentName,
+    };
+  });
+};
+
+const slotFields = (row) => ({
+  facultyId: trim(row.facultyId),
+  facultyName: trim(row.facultyName),
+  subjectId: trim(row.subjectId),
+  subjectCode: upper(row.subjectCode),
+  subjectName: trim(row.subjectName),
+  semester: numeric(row.semester),
+  section: sectionOf(row.section),
+  periodNumber: numeric(row.periodNumber),
+  scheduledStartTime: trim(row.scheduledStartTime),
+  scheduledEndTime: trim(row.scheduledEndTime),
+});
+
+const changedSlots = (existing, candidate, settings) => {
+  const before = slotFields(existing);
+  const after = slotFields(candidate);
+  return Object.keys(after).some((key) => String(before[key]) !== String(after[key])) ||
+    trim(existing.submissionDeadline) !== deadlineFor(candidate.attendanceDate, candidate.scheduledEndTime, settings);
+};
+
+const loadContext = async () => {
+  const [timetable, subjects, allocations, faculty, records, sessions, users] = await Promise.all([
+    dataService.timetable(),
+    dataService.subjects(),
+    dataService.subjectAllocations(),
+    dataService.faculty(),
+    dataService.facultyPeriodAttendance(),
+    dataService.attendanceSessions().catch(() => []),
+    dataService.users().catch(() => []),
+  ]);
+  return {
+    timetable,
+    subjects,
+    allocations,
+    faculty,
+    sessions,
+    users,
+    records: records.map(normalizeRecord),
+    notifications: null,
+  };
+};
+
+const ensureDateRecords = async (date, ctx, settings, actor, now = new Date()) => {
+  const existing = ctx.records.filter((row) => row.attendanceDate === date);
+  const byKey = new Map(existing.map((row) => [recordKeyOf(row), row]));
+  const candidates = buildCandidates({
+    date,
+    timetable: ctx.timetable,
+    subjects: ctx.subjects,
+    allocations: ctx.allocations,
+    faculty: ctx.faculty,
+    now,
+  });
+
+  const missing = [];
+  const patches = [];
+  candidates.forEach((candidate) => {
+    const current = byKey.get(recordKeyOf(candidate));
+    if (!current) {
+      const deadline = deadlineFor(date, candidate.scheduledEndTime, settings);
+      const initial = {
+        ...candidate,
+        recordId: recordIdFor(candidate),
+        submissionDeadline: deadline,
+        actualSubmissionTime: '',
+        missedTimestamp: '',
+        submissionStatus: '',
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      };
+      initial.submissionStatus = statusFor(initial, now, settings);
+      if (initial.submissionStatus === STATUS.MISSED) initial.missedTimestamp = now.toISOString();
+      missing.push(initial);
+      return;
+    }
+    if (TERMINAL.has(current.submissionStatus) || current.submissionStatus === STATUS.CORRECTION_PENDING) return;
+    if (!changedSlots(current, candidate, settings)) return;
+    patches.push({
+      id: current.recordId,
+      record: {
+        ...slotFields(candidate),
+        submissionDeadline: deadlineFor(date, candidate.scheduledEndTime, settings),
+        updatedAt: now.toISOString(),
+      },
+    });
+  });
+
+  let saved = [];
+  if (missing.length) {
+    const result = await appsScript.post('save_faculty_period_attendance', { records: missing }, actor);
+    saved = (Array.isArray(result.data) ? result.data : [result.data]).filter(Boolean).map(normalizeRecord);
+    ctx.records = ctx.records.concat(saved);
+  }
+  if (patches.length) {
+    const result = await appsScript.post('bulk_update_faculty_period_attendance', { records: patches }, actor);
+    const updated = (Array.isArray(result.data) ? result.data : [result.data]).filter(Boolean).map(normalizeRecord);
+    const byId = new Map(updated.map((row) => [row.recordId, row]));
+    ctx.records = ctx.records.map((row) => byId.get(row.recordId) || row);
+  }
+
+  return { created: saved, updated: patches.length, records: ctx.records.filter((row) => row.attendanceDate === date) };
+};
+
+const updateRecord = async (record, patch, actor) => {
+  const result = await appsScript.post('update_faculty_period_attendance', { id: record.recordId, record: patch }, actor);
+  return normalizeRecord(result.data || { ...record, ...patch });
+};
+
+const recordAudit = async ({ record, action, previousStatus, newStatus, user, reason, actor, detail }) => {
+  const performedBy = user ? user.userId : 'SYSTEM';
+  const performedByName = user ? user.name || user.email || 'User' : 'Deadline monitor';
+  const performedByRole = user ? user.role : 'system';
+  const row = {
+    logId: `FAL-${Date.now().toString(36).toUpperCase()}${Math.floor(Math.random() * 1296).toString(36).toUpperCase()}`,
+    recordId: record.recordId,
+    action,
+    previousStatus: previousStatus || '',
+    newStatus: newStatus || '',
+    performedBy,
+    performedByName,
+    performedByRole,
+    reason: reason || detail || '',
+    departmentId: record.departmentId || SINGLE_DEPARTMENT.departmentId,
+    departmentCode: record.departmentCode || SINGLE_DEPARTMENT.departmentCode,
+    timestamp: nowIso(),
+  };
+  await appsScript.post('create_attendance_audit_logs', { records: [row] }, actor);
+  return row;
+};
+
+const notificationIndex = (rows) => {
+  const seen = new Set(
+    (rows || []).map((row) => `${trim(row.entityType)}|${trim(row.entityId)}|${trim(row.userId)}`)
+  );
+  return { seen, pending: [] };
+};
+
+const loadNotificationIndex = async () => {
+  try {
+    return notificationIndex(await dataService.notifications());
+  } catch (error) {
+    return notificationIndex([]);
+  }
+};
+
+const queueNotification = (index, recipient, record, eventType, title, message, type) => {
+  if (!recipient || !recipient.userId) return false;
+  const entityId = `${record.recordId}::${eventType}`;
+  const key = `faculty_period_attendance|${entityId}|${recipient.userId}`;
+  if (index.seen.has(key)) return false;
+  index.seen.add(key);
+  const role = trim(recipient.role).toLowerCase();
+  index.pending.push({
+    userId: recipient.userId,
+    title,
+    message,
+    type: type || 'info',
+    isRead: false,
+    readAt: '',
+    createdAt: nowIso(),
+    link: role === 'faculty' ? '/faculty/period-attendance' : role === 'hod' ? '/hod/period-attendance' : '/admin/period-attendance',
+    entityType: 'faculty_period_attendance',
+    entityId,
+    recipientRole: role,
+    eventType,
+    relatedRecordId: record.recordId,
+    readStatus: 'UNREAD',
+  });
+  return true;
+};
+
+const flushNotifications = async (index, actor) => {
+  if (!index || !index.pending.length) return 0;
+  const pending = index.pending.splice(0, index.pending.length);
+  await appsScript.post('create_notifications', { records: pending }, actor);
+  return pending.length;
+};
+
+const facultyRecipients = (record, ctx) => {
+  const facultyRow = ctx.faculty.find((row) => trim(row.facultyId) === record.facultyId);
+  const email = facultyRow ? trim(facultyRow.email).toLowerCase() : '';
+  return ctx.users.filter((user) => {
+    if (trim(user.status || 'active').toLowerCase() !== 'active') return false;
+    if (trim(user.role).toLowerCase() !== 'faculty') return false;
+    if (record.facultyId && trim(user.facultyId) === record.facultyId) return true;
+    if (email && trim(user.email).toLowerCase() === email) return true;
+    return false;
+  });
+};
+
+const managerRecipients = (record, ctx) =>
+  ctx.users.filter((user) => {
+    if (trim(user.status || 'active').toLowerCase() !== 'active') return false;
+    const role = trim(user.role).toLowerCase();
+    if (role === 'admin') return true;
+    if (role !== 'hod') return false;
+    const dept = trim(user.departmentId);
+    return !dept || dept === trim(record.departmentId);
+  });
+
+const notifyRecord = (index, record, ctx, eventType, title, message, type) => {
+  facultyRecipients(record, ctx).forEach((recipient) => queueNotification(index, recipient, record, eventType, title, message, type));
+  if ([ 'MISSED', 'CORRECTION_REQUESTED' ].includes(eventType)) {
+    managerRecipients(record, ctx).forEach((recipient) => queueNotification(index, recipient, record, eventType, title, message, type));
+  }
+};
+
+const sessionKeyOf = (row) =>
+  [trim(row.departmentId), trim(row.date), numeric(row.semester), sectionOf(row.section), upper(row.subjectCode), numeric(row.periodNumber)].join('|');
+
+const sessionEvidence = (record, ctx) => {
+  const key = sessionKeyOf(record);
+  return (ctx.sessions || []).find((session) => sessionKeyOf(session) === key) || null;
+};
+
+const loadRoster = async (record) => {
+  const [students, subjects] = await Promise.all([dataService.students(), dataService.subjects()]);
+  const departmentId = trim(record.departmentId) || SINGLE_DEPARTMENT.departmentId;
+  const subject =
+    subjects.find(
+      (row) =>
+        upper(row.subjectCode) === upper(record.subjectCode) &&
+        numeric(row.semester) === numeric(record.semester) &&
+        (!trim(row.departmentId) || trim(row.departmentId) === departmentId)
+    ) || null;
+  const roster = students
+    .filter((row) => (trim(row.departmentId) === departmentId || !trim(row.departmentId)))
+    .filter((row) => numeric(row.semester) === numeric(record.semester))
+    .filter((row) => sectionOf(row.section) === sectionOf(record.section))
+    .filter((row) => trim(row.status || 'active').toLowerCase() === 'active')
+    .sort(byRegisterNumber);
+  return { subject, roster, departmentId };
+};
+
+const validateEntries = async (record, entries, user) => {
+  if (!Array.isArray(entries) || !entries.length) {
+    throw badRequest('No students were submitted.', { students: 'At least one student is required' });
+  }
+  const invalid = entries.find((entry) => !VALID_MARKS.includes(trim(entry && entry.status).toLowerCase()));
+  if (invalid) {
+    throw badRequest('Every student must be marked Present, Absent or On Duty.', { students: 'Incomplete attendance' });
+  }
+
+  const { subject, roster, departmentId } = await loadRoster(record);
+  if (!subject) throw forbidden('That subject does not exist for this semester in your department.');
+
+  let faculty = null;
+  let substitute = false;
+  if (user && !isManager(user)) {
+    faculty = await resolveFacultyRow(user);
+    if (!faculty) throw forbidden('No faculty record is linked to your account. Please contact your HOD.');
+    const owner = record.facultyId && trim(record.facultyId) === trim(faculty.facultyId);
+    if (!owner) {
+      const mine = await allocationsFor(faculty, record.semester);
+      const allocated = mine.find((row) => upper(row.subjectCode) === upper(record.subjectCode));
+      if (!allocated) throw forbidden('This period is assigned to another faculty member.');
+      substitute = true;
+    }
+  }
+
+  const byRegister = new Map(roster.map((row) => [upper(row.registerNumber), row]));
+  const unauthorized = entries.find((entry) => !byRegister.has(upper(entry.registerNumber)));
+  if (unauthorized) throw forbidden('One or more students do not belong to this department, semester or section.');
+
+  const sortedEntries = entries
+    .map((entry) => {
+      const student = byRegister.get(upper(entry.registerNumber));
+      return {
+        registerNumber: trim(entry.registerNumber),
+        status: trim(entry.status).toLowerCase(),
+        studentName: student ? trim(student.name) : trim(entry.studentName),
+        studentId: student ? trim(student.studentId) : trim(entry.studentId),
+      };
+    })
+    .sort(byRegisterNumber);
+
+  return { subject, sortedEntries, departmentId, faculty, substitute };
+};
+
+const sessionHeaderFor = (record, subject, faculty) => ({
+  date: record.attendanceDate,
+  semester: numeric(record.semester),
+  subjectCode: upper(record.subjectCode),
+  subjectName: subject ? trim(subject.subjectName) : record.subjectName,
+  section: sectionOf(record.section),
+  periodNumber: numeric(record.periodNumber),
+  startTime: record.scheduledStartTime,
+  endTime: record.scheduledEndTime,
+  departmentId: record.departmentId || SINGLE_DEPARTMENT.departmentId,
+  departmentName: record.departmentName || (subject ? subject.departmentName : '') || SINGLE_DEPARTMENT.departmentName,
+  facultyId: faculty ? trim(faculty.facultyId) : record.facultyId,
+  facultyName: faculty ? trim(faculty.name) : record.facultyName,
+});
+
+const saveAttendance = async (record, entries, subject, faculty, actor) => {
+  const result = await appsScript.post(
+    'save_attendance_session',
+    { record: sessionHeaderFor(record, subject, faculty), records: entries, override: true },
+    actor
+  );
+  cacheEpoch.bump();
+  return result.data || {};
+};
+
+const findRecord = async (recordId) => {
+  const rows = await dataService.facultyPeriodAttendance();
+  const row = rows.find((item) => trim(item.recordId) === trim(recordId));
+  if (!row) throw notFound('Period attendance record not found.');
+  return normalizeRecord(row);
+};
+
+const submitPeriod = async ({ record, entries, user, actor }) => {
+  const settings = await settingsFor(record.departmentId);
+  const status = statusFor(record, new Date(), settings);
+  const manager = isManager(user);
+  if (status === STATUS.CANCELLED) {
+    throw badRequest('This class was cancelled, so attendance cannot be marked.');
+  }
+  if (!manager) {
+    if (status === STATUS.SUBMITTED || status === STATUS.CORRECTED) {
+      throw conflict('Attendance has already been submitted for this period.');
+    }
+    if (status === STATUS.CORRECTION_PENDING) {
+      throw conflict('A correction request for this period is awaiting approval.');
+    }
+  }
+
+  const start = startFor(record);
+  const deadline = deadlineOf(record, settings);
+  if (!start || !deadline) throw badRequest('This period has no valid scheduled time.');
+  const now = new Date();
+  if (!manager && now.getTime() < start.getTime()) {
+    throw forbidden('This period has not started yet. Attendance can be marked once the class begins.');
+  }
+  if (!manager && now.getTime() > deadline.getTime()) {
+    const missedAt = nowIso();
+    await updateRecord(record, { submissionStatus: STATUS.MISSED, missedTimestamp: record.missedTimestamp || missedAt, updatedAt: missedAt }, actor);
+    await recordAudit({ record, action: 'missed', previousStatus: status, newStatus: STATUS.MISSED, user: null, actor, reason: 'Deadline passed' });
+    throw forbidden(`The attendance deadline (${istLabel(deadline.toISOString())}) has passed. Submit a correction request for HOD approval.`);
+  }
+
+  const { subject, sortedEntries, faculty, substitute } = await validateEntries(record, entries, user);
+  const session = await saveAttendance(record, sortedEntries, subject, faculty, actor);
+
+  const patch = {
+    submissionStatus: STATUS.SUBMITTED,
+    actualSubmissionTime: nowIso(),
+    missedTimestamp: '',
+    originalStatus: status,
+    updatedAt: nowIso(),
+  };
+  if (manager) {
+    Object.assign(patch, {
+      correctionReason: '',
+      pendingAttendanceJson: '',
+      correctionDecisionReason: '',
+      correctedBy: '',
+      correctedByName: '',
+      correctedAt: '',
+    });
+  }
+  const updated = await updateRecord(record, patch, actor);
+  await recordAudit({
+    record: updated,
+    action: manager ? 'manager_submit' : substitute ? 'submit_substitute' : 'submit',
+    previousStatus: status,
+    newStatus: STATUS.SUBMITTED,
+    user,
+    actor,
+    reason: manager
+      ? `Attendance recorded by ${user.role === 'admin' ? 'admin' : 'HOD'} for ${record.facultyName || record.facultyId}`
+      : substitute ? `Submitted as substitute for ${record.facultyName || record.facultyId}` : '',
+  });
+
+  const index = await loadNotificationIndex();
+  const ctx = { users: await dataService.users().catch(() => []), faculty: await dataService.faculty().catch(() => []) };
+  notifyRecord(
+    index,
+    updated,
+    ctx,
+    'SUBMITTED',
+    'Attendance submitted successfully',
+    `${updated.subjectCode} semester ${updated.semester} section ${updated.section} period ${updated.periodNumber} was submitted at ${istLabel(updated.actualSubmissionTime)}.`,
+    'success'
+  );
+  await flushNotifications(index, actor);
+
+  return { record: present(updated, new Date(), settings), session };
+};
+
+const persistMissedIfNeeded = async (record, actor) => {
+  const settings = await settingsFor(record.departmentId);
+  const status = statusFor(record, new Date(), settings);
+  if (status !== STATUS.MISSED || record.submissionStatus === STATUS.MISSED) {
+    return { record, settings, status };
+  }
+  const updated = await updateRecord(record, { submissionStatus: STATUS.MISSED, missedTimestamp: record.missedTimestamp || nowIso(), updatedAt: nowIso() }, actor);
+  await recordAudit({ record: updated, action: 'missed', previousStatus: record.submissionStatus || STATUS.OPEN, newStatus: STATUS.MISSED, user: null, actor, reason: 'Deadline passed' });
+  return { record: updated, settings, status: STATUS.MISSED };
+};
+
+const requestCorrection = async ({ record, reason, entries, user, actor }) => {
+  const text = trim(reason);
+  if (text.length < 3) throw badRequest('A correction reason is required.', { reason: 'Please explain the correction' });
+  const persisted = await persistMissedIfNeeded(record, actor);
+  if (persisted.status !== STATUS.MISSED) {
+    throw badRequest('Corrections can only be requested for a missed period.');
+  }
+  const current = persisted.record;
+  const { subject, sortedEntries, faculty } = await validateEntries(current, entries, user);
+  const updated = await updateRecord(
+    current,
+    {
+      submissionStatus: STATUS.CORRECTION_PENDING,
+      originalStatus: STATUS.MISSED,
+      correctionReason: text,
+      pendingAttendanceJson: JSON.stringify(sortedEntries),
+      correctionDecisionReason: '',
+      correctedBy: '',
+      correctedByName: '',
+      correctedAt: '',
+      updatedAt: nowIso(),
+    },
+    actor
+  );
+  await recordAudit({
+    record: updated,
+    action: 'correction_requested',
+    previousStatus: STATUS.MISSED,
+    newStatus: STATUS.CORRECTION_PENDING,
+    user,
+    reason: text,
+    actor,
+  });
+
+  const index = await loadNotificationIndex();
+  const ctx = { users: await dataService.users().catch(() => []), faculty: await dataService.faculty().catch(() => []) };
+  notifyRecord(
+    index,
+    updated,
+    ctx,
+    'CORRECTION_REQUESTED',
+    'Attendance correction requested',
+    `${updated.facultyName || 'A faculty member'} requested a correction for ${subject.subjectCode} semester ${updated.semester} section ${updated.section} period ${updated.periodNumber} on ${updated.attendanceDate}.`,
+    'warning'
+  );
+  await flushNotifications(index, actor);
+
+  return { record: present(updated, new Date(), persisted.settings), entries: sortedEntries, faculty };
+};
+
+const decideCorrection = async ({ record, decision, reason, user, actor }) => {
+  const choice = trim(decision).toLowerCase();
+  if (!['approve', 'approved', 'reject', 'rejected'].includes(choice)) {
+    throw badRequest('Decision must be approve or reject.', { decision: 'Choose approve or reject' });
+  }
+  const text = trim(reason);
+  if (text.length < 3) throw badRequest('A decision reason is required.', { reason: 'Please explain the decision' });
+
+  const current = normalizeRecord(record);
+  if (current.submissionStatus !== STATUS.CORRECTION_PENDING) {
+    throw badRequest('This period has no pending correction request.');
+  }
+
+  let entries = [];
+  try {
+    entries = JSON.parse(current.pendingAttendanceJson || '[]');
+  } catch (error) {
+    entries = [];
+  }
+  if (!Array.isArray(entries) || !entries.length) {
+    throw badRequest('The stored correction request is incomplete. Ask the faculty member to submit it again.');
+  }
+
+  const approved = choice === 'approve' || choice === 'approved';
+  if (approved) {
+    const { subject, sortedEntries, faculty } = await validateEntries(current, entries, null);
+    const owner = faculty || { facultyId: current.facultyId, name: current.facultyName };
+    await saveAttendance(current, sortedEntries, subject, owner, actor);
+    const updated = await updateRecord(
+      current,
+      {
+        submissionStatus: STATUS.CORRECTED,
+        actualSubmissionTime: nowIso(),
+        correctionDecisionReason: text,
+        correctedBy: user.userId,
+        correctedByName: user.name || user.email || '',
+        correctedAt: nowIso(),
+        updatedAt: nowIso(),
+      },
+      actor
+    );
+    await recordAudit({ record: updated, action: 'correction_approved', previousStatus: STATUS.CORRECTION_PENDING, newStatus: STATUS.CORRECTED, user, reason: text, actor });
+    const index = await loadNotificationIndex();
+    const ctx = { users: await dataService.users().catch(() => []), faculty: await dataService.faculty().catch(() => []) };
+    notifyRecord(
+      index,
+      updated,
+      ctx,
+      'CORRECTION_APPROVED',
+      'Attendance correction approved',
+      `Your correction for ${updated.subjectCode} semester ${updated.semester} section ${updated.section} period ${updated.periodNumber} on ${updated.attendanceDate} was approved.`,
+      'success'
+    );
+    await flushNotifications(index, actor);
+    return { record: present(updated, new Date(), await settingsFor(updated.departmentId)), decision: 'approved' };
+  }
+
+  const updated = await updateRecord(
+    current,
+    {
+      submissionStatus: STATUS.MISSED,
+      correctionDecisionReason: text,
+      correctedBy: user.userId,
+      correctedByName: user.name || user.email || '',
+      correctedAt: nowIso(),
+      updatedAt: nowIso(),
+    },
+    actor
+  );
+  await recordAudit({ record: updated, action: 'correction_rejected', previousStatus: STATUS.CORRECTION_PENDING, newStatus: STATUS.MISSED, user, reason: text, actor });
+  const index = await loadNotificationIndex();
+  const ctx = { users: await dataService.users().catch(() => []), faculty: await dataService.faculty().catch(() => []) };
+  notifyRecord(
+    index,
+    updated,
+    ctx,
+    'CORRECTION_REJECTED',
+    'Attendance correction rejected',
+    `Your correction for ${updated.subjectCode} semester ${updated.semester} section ${updated.section} period ${updated.periodNumber} on ${updated.attendanceDate} was rejected. Reason: ${text}`,
+    'warning'
+  );
+  await flushNotifications(index, actor);
+  return { record: present(updated, new Date(), await settingsFor(updated.departmentId)), decision: 'rejected' };
+};
+
+const inScope = (record, user, departmentId) => {
+  const dept = trim(departmentId);
+  if (dept && trim(record.departmentId) && trim(record.departmentId) !== dept) return false;
+  return true;
+};
+
+const facultyMatches = (record, me) => {
+  if (!me) return false;
+  if (record.facultyId && trim(record.facultyId) === trim(me.facultyId)) return true;
+  if (record.facultyName && trim(record.facultyName).toLowerCase() === trim(me.name).toLowerCase()) return true;
+  return false;
+};
+
+const subjectKey = (row) => `${numeric(row.semester)}|${upper(row.subjectCode)}`;
+
+const facultyScopeFor = async (me) => {
+  if (!me) return new Set();
+  const allocations = await allocationsFor(me).catch(() => []);
+  return new Set(allocations.map(subjectKey));
+};
+
+const queryRecords = async (user, query = {}) => {
+  const departmentId = user.role === 'admin' ? trim(query.departmentId) : user.departmentId || SINGLE_DEPARTMENT.departmentId;
+  const [settings, rows, me] = await Promise.all([
+    settingsFor(departmentId),
+    dataService.facultyPeriodAttendance(),
+    user.role === 'faculty' ? resolveFacultyRow(user) : Promise.resolve(null),
+  ]);
+  const now = new Date();
+  const allocated = user.role === 'faculty' ? await facultyScopeFor(me) : new Set();
+  let records = rows.map(normalizeRecord).filter((row) => inScope(row, user, departmentId));
+  if (user.role === 'faculty') records = records.filter((row) => facultyMatches(row, me) || allocated.has(subjectKey(row)));
+
+  const date = trim(query.date);
+  const startDate = trim(query.startDate || query.from);
+  const endDate = trim(query.endDate || query.to);
+  const status = upper(query.status || query.submissionStatus);
+  const missedOnly = trim(query.missedOnly).toLowerCase() === 'true' || upper(query.status) === STATUS.MISSED;
+
+  let result = records.map((row) => present(row, now, settings));
+  if (date) result = result.filter((row) => row.attendanceDate === date);
+  if (startDate) result = result.filter((row) => row.attendanceDate >= startDate);
+  if (endDate) result = result.filter((row) => row.attendanceDate <= endDate);
+  if (status) result = result.filter((row) => row.submissionStatus === status);
+  if (missedOnly && !status) result = result.filter((row) => row.submissionStatus === STATUS.MISSED);
+  if (query.facultyId) result = result.filter((row) => trim(row.facultyId) === trim(query.facultyId));
+  if (query.subjectCode) result = result.filter((row) => upper(row.subjectCode) === upper(query.subjectCode));
+  if (query.semester) result = result.filter((row) => numeric(row.semester) === numeric(query.semester));
+  if (query.section) result = result.filter((row) => sectionOf(row.section) === sectionOf(query.section));
+  if (query.periodNumber) result = result.filter((row) => numeric(row.periodNumber) === numeric(query.periodNumber));
+  if (query.search) {
+    result = result.filter((row) => dataService.matchesSearch(row, query.search, ['facultyName', 'facultyId', 'subjectCode', 'subjectName', 'section', 'attendanceDate', 'submissionStatus']));
+  }
+
+  result.sort((a, b) => {
+    const dateCompare = String(b.attendanceDate).localeCompare(String(a.attendanceDate));
+    if (dateCompare) return dateCompare;
+    const periodCompare = numeric(a.periodNumber) - numeric(b.periodNumber);
+    if (periodCompare) return periodCompare;
+    return String(a.subjectCode).localeCompare(String(b.subjectCode)) || String(a.section).localeCompare(String(b.section));
+  });
+
+  return { rows: result, settings, me, now, departmentId };
+};
+
+const listRecords = async (user, query) => {
+  const { rows, settings } = await queryRecords(user, query);
+  const summary = summarize(rows);
+  const { rows: pageRows, pagination } = dataService.paginate(rows, query.page, query.limit || 50);
+  return { rows: pageRows, pagination, settings, summary };
+};
+
+const summarize = (rows) => {
+  const summary = { total: rows.length };
+  Object.values(STATUS).forEach((status) => {
+    summary[status] = rows.filter((row) => row.submissionStatus === status).length;
+  });
+  return summary;
+};
+
+const todayFor = async (user, actor) => {
+  const now = new Date();
+  const today = istParts(now).date;
+  const departmentId = user.role === 'admin' ? SINGLE_DEPARTMENT.departmentId : user.departmentId || SINGLE_DEPARTMENT.departmentId;
+  const settings = await settingsFor(departmentId);
+  const ctx = await loadContext();
+  await ensureDateRecords(today, ctx, settings, actor, now);
+  const me = user.role === 'faculty' ? await resolveFacultyRow(user) : null;
+  const allocated = user.role === 'faculty' ? await facultyScopeFor(me) : new Set();
+  let rows = ctx.records.filter((row) => row.attendanceDate === today).map((row) => present(row, now, settings));
+  if (user.role === 'faculty') rows = rows.filter((row) => facultyMatches(row, me) || allocated.has(subjectKey(row)));
+  rows.sort((a, b) => numeric(a.periodNumber) - numeric(b.periodNumber) || String(a.subjectCode).localeCompare(String(b.subjectCode)));
+  return { date: today, serverTime: now.toISOString(), timezone: TZ, settings, rows, summary: summarize(rows) };
+};
+
+const missedFor = async (user, query = {}) => {
+  const merged = { ...query, status: query.status || STATUS.MISSED };
+  return listRecords(user, merged);
+};
+
+const exportRows = async (user, query = {}) => {
+  const { rows } = await queryRecords(user, query);
+  return rows;
+};
+
+const reconcile = async (options = {}) => {
+  const actor = options.actor || { userId: 'SYSTEM', role: 'admin', departmentId: '' };
+  const departmentId = trim(options.departmentId) || SINGLE_DEPARTMENT.departmentId;
+  const settings = await settingsFor(departmentId);
+  const now = new Date();
+  const today = istParts(now).date;
+  const lookback = Math.max(1, numeric(options.lookbackDays, settings.lookbackDays));
+  const ctx = await loadContext();
+  const oldStatus = new Map(ctx.records.map((row) => [row.recordId, row.submissionStatus]));
+
+  let created = 0;
+  let patched = 0;
+  const createdRecords = [];
+  for (let offset = lookback - 1; offset >= 0; offset -= 1) {
+    const date = shiftDate(today, -offset);
+    const result = await ensureDateRecords(date, ctx, settings, actor, now);
+    created += result.created.length;
+    patched += result.updated;
+    createdRecords.push(...result.created);
+  }
+
+  const updates = [];
+  const audits = [];
+  const index = options.notify === false ? null : await loadNotificationIndex();
+  const missedEvents = [];
+
+  ctx.records.forEach((record) => {
+    if (trim(record.departmentId) && trim(record.departmentId) !== departmentId) return;
+    if (record.attendanceDate < shiftDate(today, -lookback) || record.attendanceDate > today) return;
+    const current = upper(record.submissionStatus);
+    const previous = oldStatus.get(record.recordId) || current;
+
+    if (current === STATUS.SUBMITTED || current === STATUS.CORRECTED || current === STATUS.CORRECTION_PENDING) return;
+
+    const slot = ctx.timetable.find((row) => trim(row.timetableId) === record.timetableId);
+    if (slot && isCancelled(slot)) {
+      if (current !== STATUS.CANCELLED) {
+        updates.push({ id: record.recordId, record: { submissionStatus: STATUS.CANCELLED, updatedAt: now.toISOString() } });
+        audits.push({ record, action: 'cancelled', previousStatus: current, newStatus: STATUS.CANCELLED, reason: 'Timetable slot is inactive' });
+      }
+      return;
+    }
+
+    const deadline = deadlineOf(record, settings);
+    if (!deadline) return;
+
+    if (current !== STATUS.SUBMITTED && current !== STATUS.CORRECTED) {
+      const evidence = sessionEvidence(record, ctx);
+      if (evidence) {
+        const submittedAt = trim(evidence.updatedAt) || trim(evidence.createdAt) || now.toISOString();
+        updates.push({ id: record.recordId, record: { submissionStatus: STATUS.SUBMITTED, actualSubmissionTime: submittedAt, missedTimestamp: '', updatedAt: now.toISOString() } });
+        audits.push({ record, action: 'recovered_submission', previousStatus: current, newStatus: STATUS.SUBMITTED, reason: 'Attendance session already exists' });
+        return;
+      }
+    }
+
+    const next = statusFor(record, now, settings);
+    if (next === current) return;
+    if (next === STATUS.MISSED) {
+      const missedAt = now.toISOString();
+      updates.push({ id: record.recordId, record: { submissionStatus: STATUS.MISSED, missedTimestamp: record.missedTimestamp || missedAt, updatedAt: missedAt } });
+      audits.push({ record, action: 'missed', previousStatus: current, newStatus: STATUS.MISSED, reason: 'Deadline passed' });
+      if (deadline.getTime() >= now.getTime() - 86400000) missedEvents.push({ record, previous });
+      return;
+    }
+    updates.push({ id: record.recordId, record: { submissionStatus: next, updatedAt: now.toISOString() } });
+  });
+
+  if (updates.length) {
+    await appsScript.post('bulk_update_faculty_period_attendance', { records: updates }, actor);
+    cacheEpoch.bump();
+  }
+  if (audits.length) {
+    const rows = audits.map((item) => ({
+      logId: `FAL-${Date.now().toString(36).toUpperCase()}${Math.floor(Math.random() * 1296).toString(36).toUpperCase()}`,
+      recordId: item.record.recordId,
+      action: item.action,
+      previousStatus: item.previousStatus || '',
+      newStatus: item.newStatus,
+      performedBy: 'SYSTEM',
+      performedByName: 'Deadline monitor',
+      performedByRole: 'system',
+      reason: item.reason,
+      departmentId: item.record.departmentId || departmentId,
+      departmentCode: item.record.departmentCode || SINGLE_DEPARTMENT.departmentCode,
+      timestamp: now.toISOString(),
+    }));
+    await appsScript.post('create_attendance_audit_logs', { records: rows }, actor);
+  }
+
+  if (updates.length) {
+    const patchById = new Map(updates.map((item) => [item.id, item.record]));
+    ctx.records = ctx.records.map((row) => (patchById.has(row.recordId) ? normalizeRecord({ ...row, ...patchById.get(row.recordId) }) : row));
+  }
+
+  let notifications = 0;
+  if (index) {
+    const todayRows = ctx.records.filter((row) => row.attendanceDate === today);
+    todayRows.forEach((record) => {
+      if (trim(record.departmentId) && trim(record.departmentId) !== departmentId) return;
+      const status = statusFor(record, now, settings);
+      const start = startFor(record);
+      const deadline = deadlineOf(record, settings);
+      if (!start || !deadline) return;
+      const reminderMs = settings.reminderMinutes * 60000;
+      if (status === STATUS.UPCOMING && start.getTime() - now.getTime() <= reminderMs && start.getTime() > now.getTime()) {
+        notifyRecord(index, record, ctx, 'CLASS_REMINDER', 'Class starts soon', `${record.subjectCode} semester ${record.semester} section ${record.section} period ${record.periodNumber} starts at ${record.scheduledStartTime}.`, 'info');
+      }
+      if (status === STATUS.OPEN && now.getTime() >= start.getTime()) {
+        notifyRecord(index, record, ctx, 'WINDOW_OPENED', 'Attendance window opened', `Mark attendance for ${record.subjectCode} semester ${record.semester} section ${record.section} period ${record.periodNumber} before ${istLabel(deadline.toISOString())}.`, 'info');
+      }
+      if (status === STATUS.OPEN && deadline.getTime() - now.getTime() <= reminderMs && deadline.getTime() > now.getTime()) {
+        notifyRecord(index, record, ctx, 'DEADLINE_APPROACHING', 'Attendance deadline approaching', `${record.subjectCode} semester ${record.semester} section ${record.section} period ${record.periodNumber} is due by ${istLabel(deadline.toISOString())}.`, 'warning');
+      }
+    });
+    missedEvents.forEach(({ record }) => {
+      notifyRecord(index, record, ctx, 'MISSED', 'Attendance marked missed', `${record.subjectCode} semester ${record.semester} section ${record.section} period ${record.periodNumber} on ${record.attendanceDate} was not submitted by the deadline.`, 'warning');
+    });
+    createdRecords.forEach((record) => {
+      if (record.submissionStatus !== STATUS.MISSED) return;
+      const deadline = deadlineOf(record, settings);
+      if (deadline && deadline.getTime() < now.getTime() - 86400000) return;
+      notifyRecord(index, record, ctx, 'MISSED', 'Attendance marked missed', `${record.subjectCode} semester ${record.semester} section ${record.section} period ${record.periodNumber} on ${record.attendanceDate} was not submitted by the deadline.`, 'warning');
+    });
+    notifications = await flushNotifications(index, actor);
+  }
+
+  return {
+    success: true,
+    checkedAt: now.toISOString(),
+    dates: lookback,
+    created,
+    patched,
+    updated: updates.length,
+    audits: audits.length,
+    notifications,
+    missed: updates.filter((item) => item.record.submissionStatus === STATUS.MISSED).length,
+    settings,
+  };
+};
+
+module.exports = {
+  STATUS,
+  DEFAULT_SETTINGS,
+  TZ,
+  istParts,
+  istAt,
+  istLabel,
+  deadlineFor,
+  deadlineOf,
+  statusFor,
+  present,
+  normalizeRecord,
+  recordIdFor,
+  settingsFor,
+  saveSettings,
+  createPeriod,
+  updatePeriod,
+  cancelPeriod,
+  deletePeriod,
+  findRecord,
+  submitPeriod,
+  requestCorrection,
+  decideCorrection,
+  queryRecords,
+  listRecords,
+  todayFor,
+  missedFor,
+  exportRows,
+  summarize,
+  reconcile,
+  loadContext,
+  ensureDateRecords,
+  persistMissedIfNeeded,
+};

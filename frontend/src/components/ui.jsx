@@ -91,9 +91,10 @@ export const Alert = ({ tone = 'info', title, children }) => (
 
 const TONES = {
   present: 'success', active: 'success', pass: 'success', paid: 'success', completed: 'success', submitted: 'success',
-  absent: 'danger', fail: 'danger', inactive: 'danger', overdue: 'danger', urgent: 'danger', deleted: 'danger',
+  absent: 'danger', fail: 'danger', inactive: 'danger', overdue: 'danger', urgent: 'danger', deleted: 'danger', missed: 'danger',
   on_duty: 'warning', pending: 'warning', high: 'warning', medium: 'warning', warn: 'warning',
-  low: 'info', info: 'info', global: 'info', all: 'info',
+  correction_pending: 'warning', open: 'info', corrected: 'purple',
+  low: 'info', info: 'info', global: 'info', all: 'info', upcoming: 'neutral', cancelled: 'neutral',
 };
 
 export const StatusBadge = ({ status, label }) => {

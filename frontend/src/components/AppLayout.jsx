@@ -48,6 +48,7 @@ const NAV_BY_ROLE = {
       items: [
         { to: '/faculty/students', label: 'My Students', icon: IconUsers },
         { to: '/faculty/period-attendance', label: 'Period Attendance', icon: IconClock },
+        { to: '/faculty/period-alterations', label: 'Period Alterations', icon: IconCalendar },
         { to: '/faculty/attendance', label: 'Mark Attendance', icon: IconAttendance },
         { to: '/faculty/attendance-history', label: 'Attendance History', icon: IconCalendar },
         { to: '/faculty/subjects', label: 'My Subjects', icon: IconBook },
@@ -77,6 +78,7 @@ const NAV_BY_ROLE = {
         { to: '/hod/students', label: 'Student Management', icon: IconUsers },
         { to: '/hod/faculty', label: 'Faculty Management', icon: IconUser },
         { to: '/hod/period-attendance', label: 'Faculty Attendance', icon: IconClock },
+        { to: '/hod/period-alterations', label: 'Period Alterations', icon: IconCalendar },
         { to: '/hod/subjects', label: 'Subject Management', icon: IconBook },
         { to: '/hod/attendance', label: 'Attendance', icon: IconAttendance },
         { to: '/hod/departments', label: 'My Department', icon: IconBuilding },
@@ -110,6 +112,7 @@ const NAV_BY_ROLE = {
         { to: '/admin/subjects', label: 'Subject Management', icon: IconBook },
         { to: '/admin/attendance', label: 'Attendance', icon: IconAttendance },
         { to: '/admin/period-attendance', label: 'Staff Attendance', icon: IconClock },
+        { to: '/admin/period-alterations', label: 'Period Alterations', icon: IconCalendar },
         { to: '/admin/announcements', label: 'Announcements', icon: IconMegaphone },
       ],
     },
@@ -141,8 +144,11 @@ const TITLES = {
   '/admin/reports': 'Reports',
   '/faculty/reports': 'My Reports',
   '/faculty/period-attendance': 'Staff Period Attendance',
+  '/faculty/period-alterations': 'My Period Alterations',
   '/hod/period-attendance': 'Faculty Attendance Monitoring',
   '/admin/period-attendance': 'Staff Attendance Deadline Management',
+  '/hod/period-alterations': 'Staff Period Alterations',
+  '/admin/period-alterations': 'Staff Period Alterations',
 };
 
 const initials = (name = '') => name.split(' ').filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase() || 'U';

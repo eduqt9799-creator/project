@@ -1,29 +1,58 @@
 const router = require('express').Router();
+const appsScript = require('../services/appsScriptClient');
 const dataService = require('../services/dataService');
 const service = require('../services/periodAttendanceService');
 const { requireRole, actorOf } = require('../middleware/auth');
-const { asyncHandler, badRequest, forbidden } = require('../middleware/error');
+const { asyncHandler, badRequest, forbidden, notFound } = require('../middleware/error');
 const { resolveFacultyRow } = require('../utils/facultyScope');
 const { toCsv } = require('./reports');
 
 const EXPORT_COLUMNS = [
+  'attendanceRecordId',
   'attendanceDate',
-  'facultyName',
+  'day',
+  'periodNumber',
   'facultyId',
+  'facultyName',
   'subjectCode',
   'subjectName',
   'semester',
   'section',
-  'periodNumber',
-  'scheduledStartTime',
-  'scheduledEndTime',
-  'submissionDeadline',
   'submissionStatus',
+  'correctionStatus',
   'actualSubmissionTime',
-  'missedTimestamp',
-  'correctionReason',
-  'correctionDecisionReason',
+  'submissionDeadline',
+  'registerNumber',
+  'studentName',
+  'studentStatus',
 ];
+
+/** Everything the PDF header needs, captured from the saved period record. */
+const pdfMetaFor = (record) => ({
+  attendanceRecordId: record.recordId,
+  recordId: record.recordId,
+  day: service.dayFor(record.attendanceDate),
+  date: record.attendanceDate,
+  periodNumber: record.periodNumber,
+  facultyId: record.facultyId,
+  facultyName: record.facultyName,
+  subjectCode: record.subjectCode,
+  subjectName: record.subjectName,
+  semester: record.semester,
+  section: record.section,
+  departmentId: record.departmentId,
+  departmentName: record.departmentName,
+  correctionStatus: service.correctionLabel(record),
+  facultySubmissionTime: record.actualSubmissionTime || record.updatedAt || record.createdAt || '',
+});
+
+const sessionForPdf = async (record) => {
+  const session = await service.sessionForRecord(record);
+  if (!session) {
+    throw badRequest('No saved attendance session exists for this period yet. Mark and submit the attendance first.');
+  }
+  return session;
+};
 
 const visibleTo = async (record, user) => {
   if (user.role === 'admin') return;
@@ -87,7 +116,7 @@ router.get(
   '/export',
   requireRole('hod', 'admin'),
   asyncHandler(async (req, res) => {
-    const rows = await service.exportRows(req.user, req.query);
+    const rows = await service.exportStudentRows(req.user, req.query);
     const csv = toCsv(EXPORT_COLUMNS, rows);
     const suffix = [req.query.from || req.query.startDate || 'all', req.query.to || req.query.endDate || 'all'].join('-to-');
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -177,20 +206,68 @@ router.get(
   })
 );
 
+router.post(
+  '/:id/pdf',
+  requireRole('faculty', 'hod', 'admin'),
+  asyncHandler(async (req, res) => {
+    const record = await service.findRecord(req.params.id);
+    await visibleTo(record, req.user);
+    const session = await sessionForPdf(record);
+    const result = await appsScript.post(
+      'generate_attendance_pdf',
+      {
+        attendanceSessionId: session.sessionId,
+        generatedByName: req.user.name,
+        regenerate: true,
+        meta: pdfMetaFor(record),
+      },
+      actorOf(req)
+    );
+    return res.json({
+      success: true,
+      message: `Attendance PDF generated (version ${(result.data && result.data.version) || 1}).`,
+      data: result.data || {},
+    });
+  })
+);
+
+router.get(
+  '/:id/pdf',
+  requireRole('faculty', 'hod', 'admin'),
+  asyncHandler(async (req, res) => {
+    const record = await service.findRecord(req.params.id);
+    await visibleTo(record, req.user);
+    const session = await sessionForPdf(record);
+    const pdf = (await dataService.attendancePdfs().catch(() => []))
+      .find((row) => String(row.attendanceSessionId || '') === String(session.sessionId));
+    if (!pdf) throw notFound('No PDF has been generated for this period yet. Generate it first.');
+    const result = await appsScript.post(
+      'download_attendance_pdf',
+      { attendanceSessionId: session.sessionId },
+      actorOf(req)
+    );
+    const file = result.data || {};
+    if (!file.base64) throw notFound('The stored PDF could not be read from Drive. Generate it again.');
+    const buffer = Buffer.from(String(file.base64), 'base64');
+    const fileName = String(file.fileName || 'attendance.pdf').replace(/["\\]/g, '_');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    return res.send(buffer);
+  })
+);
+
 router.get(
   '/:id',
   requireRole('faculty', 'hod', 'admin'),
   asyncHandler(async (req, res) => {
     const record = await service.findRecord(req.params.id);
     await visibleTo(record, req.user);
-    const settings = await service.settingsFor(record.departmentId);
-    const audits = (await dataService.attendanceAuditLogs().catch(() => []))
-      .filter((row) => String(row.recordId || '') === record.recordId)
-      .sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
+    const data = await service.detailFor(record, req.user);
     return res.json({
       success: true,
       message: 'Operation successful',
-      data: { ...service.present(record, new Date(), settings), audits },
+      data,
     });
   })
 );

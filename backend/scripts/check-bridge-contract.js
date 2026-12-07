@@ -128,7 +128,7 @@ const setupCreatesEverySheet = () => {
   assert.strictEqual(res.success, true, res.message);
   // check-bridge.js prints `data`, so it has to stay an array of sheet names.
   assert.ok(Array.isArray(res.data), 'data must be the list of sheet names');
-  ['Users', 'Students', 'Subjects', 'SubjectAllocations', 'AuditLog'].forEach((name) => {
+  ['Users', 'Students', 'Subjects', 'SubjectAllocations', 'StaffPeriodAlterations', 'AuditLog'].forEach((name) => {
     assert.ok(res.data.includes(name), `${name} is missing from the created sheets`);
   });
 };
@@ -329,6 +329,31 @@ const createUserPicksUpTheSiblingPasswordHash = () => {
   assert.strictEqual(res.data.passwordHash, '$2a$10$abcdefghijklmnopqrstuv');
 };
 
+const staffPeriodAlterationGetsAnIdAndReadsBack = () => {
+  const ctx = fresh();
+  const res = ctx.post({
+    action: 'create_staff_period_alteration',
+    key: 'test-key',
+    actor: HOD,
+    record: {
+      alterationType: 'TEMPORARY',
+      alterationStatus: 'APPROVED',
+      originalTimetableId: 'TTB-1',
+      originalFacultyId: 'FAC-1',
+      replacementFacultyId: 'FAC-2',
+      originalDate: '2026-10-05',
+      newDate: '2026-10-05',
+      reason: 'Medical leave',
+      departmentId: 'CSE',
+    },
+  });
+  assert.strictEqual(res.success, true, res.message);
+  assert.match(res.data.alterationId, /^SPA-/, 'alterationId must be prefixed');
+  const rows = ctx.get('staff_period_alterations').data;
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].replacementFacultyId, 'FAC-2');
+};
+
 const missingSheetExplainsHowToFixIt = () => {
   const res = fresh({ setup: false }).get('users');
   assert.strictEqual(res.success, false);
@@ -358,6 +383,7 @@ const tests = [
   ['attendance upserts on student + subject + date', attendanceUpsertsOnStudentSubjectAndDate],
   ['notifications default to unread', notificationsDefaultToUnread],
   ['create_user picks up the sibling passwordHash', createUserPicksUpTheSiblingPasswordHash],
+  ['a staff period alteration gets an id and reads back', staffPeriodAlterationGetsAnIdAndReadsBack],
   ['a missing sheet explains how to create it', missingSheetExplainsHowToFixIt],
 ];
 

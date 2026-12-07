@@ -39,6 +39,7 @@ const numeric = (value, fallback = 0) => {
 };
 
 const db = {
+  alterations: [],
   timetable: [
     {
       timetableId: 'TT1',
@@ -235,6 +236,7 @@ const fakeDataService = {
   attendanceSessions: async () => db.sessions,
   attendanceAuditLogs: async () => db.audit,
   attendanceSettings: async () => db.settings,
+  staffPeriodAlterations: async () => db.alterations || [],
   notifications: async () => db.notifications,
   matchesSearch: (row, term, fields) => {
     const needle = String(term || '').toLowerCase();
@@ -317,6 +319,24 @@ const fakeAppsScript = {
       });
       return { data: payload.records || [] };
     }
+    if (action === 'create_staff_period_alteration') {
+      const record = { ...(payload.record || {}) };
+      record.alterationId = record.alterationId || `SPA-${db.alterations.length + 1}`;
+      record.createdAt = record.createdAt || nowIso();
+      record.updatedAt = nowIso();
+      db.alterations.push(record);
+      return { data: record };
+    }
+    if (action === 'update_timetable_entry') {
+      const index = db.timetable.findIndex((row) => String(row.timetableId) === String(payload.id));
+      if (index >= 0) db.timetable[index] = { ...db.timetable[index], ...(payload.record || {}) };
+      return { data: db.timetable[index] };
+    }
+    if (action === 'audit_log') {
+      const record = { ...(payload.record || {}), auditId: `AUD-${db.audit.length + 1}` };
+      db.audit.push(record);
+      return { data: record };
+    }
     if (action === 'save_attendance_settings') {
       const record = payload.record || payload;
       const index = db.settings.findIndex((row) => String(row.departmentId || '') === String(record.departmentId || ''));
@@ -342,6 +362,8 @@ require.cache[require.resolve('../src/services/appsScriptClient')] = {
 };
 
 const service = require('../src/services/periodAttendanceService');
+const alterationService = require('../src/services/staffPeriodAlterationService');
+const { applyPeriodAlterations } = require('../src/utils/periodAlterations');
 const { authenticateUser, signToken } = require('../src/middleware/auth');
 
 const actor = { userId: 'SYSTEM', role: 'admin', departmentId: '' };
@@ -369,6 +391,37 @@ const pass = (name) => console.log(`  ok  ${name}`);
 
 const run = async () => {
   console.log('Period attendance checks');
+
+  const overlaid = applyPeriodAlterations(
+    [{ timetableId: 'TT1', facultyId: 'F1', facultyName: 'Ada Lovelace', subjectCode: 'CS301', periodNumber: 1, scheduledStartTime: '10:00', scheduledEndTime: '11:00' }],
+    [{
+      alterationId: 'SPA-1',
+      alterationStatus: 'APPROVED',
+      alterationType: 'TEMPORARY',
+      originalTimetableId: 'TT1',
+      originalDate: '2026-10-05',
+      newDate: '2026-10-05',
+      replacementFacultyId: 'F2',
+      replacementFacultyName: 'Grace Hopper',
+      newSubjectCode: 'CS301',
+      newPeriodNumber: 2,
+      newStartTime: '11:00',
+      newEndTime: '12:00',
+    }],
+    '2026-10-05'
+  );
+  assert.strictEqual(overlaid[0].facultyId, 'F2');
+  assert.strictEqual(overlaid[0].periodNumber, 2);
+  assert.strictEqual(overlaid[0].isAltered, true);
+  assert.strictEqual(
+    applyPeriodAlterations(
+      [{ timetableId: 'TT1' }],
+      [{ alterationStatus: 'APPROVED', alterationType: 'TEMPORARY', originalTimetableId: 'TT1', originalDate: '2026-10-05', newDate: '2026-10-05', replacementFacultyId: 'F2' }],
+      '2026-10-06'
+    )[0].timetableId,
+    'TT1'
+  );
+  pass('temporary alterations overlay only the affected date and slot');
 
   setNow('2026-10-05T10:30:00+05:30');
   const first = await service.todayFor(facultyUser('U1'), actor);
@@ -557,6 +610,86 @@ const run = async () => {
   await service.reconcile({ notify: false, lookbackDays: 3 });
   assert.strictEqual(db.period.length, beforeReconcile);
   pass('repeated reconciliation is idempotent and creates no duplicate records');
+
+  setNow('2026-12-07T10:30:00+05:30');
+  db.alterations = [{
+    alterationId: 'SPA-TEST',
+    alterationStatus: 'APPROVED',
+    alterationType: 'TEMPORARY',
+    originalTimetableId: 'TT1',
+    originalFacultyId: 'F1',
+    originalFacultyName: 'Ada Lovelace',
+    replacementFacultyId: 'F2',
+    replacementFacultyName: 'Grace Hopper',
+    subjectCode: 'CS301',
+    subjectName: 'Database Systems',
+    semester: 3,
+    section: 'A',
+    originalDate: '2026-12-07',
+    newDate: '2026-12-07',
+    originalDay: 'Monday',
+    newDay: 'Monday',
+    originalPeriodNumber: 1,
+    newPeriodNumber: 2,
+    originalStartTime: '10:00',
+    originalEndTime: '11:00',
+    newStartTime: '11:00',
+    newEndTime: '12:00',
+    reason: 'Medical leave',
+    departmentId: 'CS01',
+  }];
+  const replacementDay = await service.todayFor(facultyUser('U2'), actor);
+  assert.strictEqual(replacementDay.rows.length, 1);
+  assert.strictEqual(replacementDay.rows[0].facultyId, 'F2');
+  assert.strictEqual(replacementDay.rows[0].periodNumber, 2);
+  assert.strictEqual(replacementDay.rows[0].isAltered, true);
+  const unrelatedDay = await service.todayFor(facultyUser('U3'), actor);
+  assert.strictEqual(unrelatedDay.rows.length, 0);
+  db.alterations = [];
+  db.period = db.period.filter((row) => row.attendanceDate !== '2026-12-07');
+  pass('a temporary alteration reassigns the generated period only on its date');
+
+  const notificationsBefore = db.notifications.length;
+  const createdAlteration = await alterationService.createAlteration({
+    input: {
+      alterationType: 'TEMPORARY',
+      originalDate: '2026-12-14',
+      originalTimetableId: 'TT1',
+      replacementFacultyId: 'F2',
+      reason: 'Original faculty is on approved medical leave.',
+    },
+    user: facultyUser('UH'),
+    actor,
+  });
+  assert.match(createdAlteration.alterationId, /^SPA-/);
+  assert.strictEqual(createdAlteration.alterationStatus, 'APPROVED');
+  assert.strictEqual(createdAlteration.replacementFacultyId, 'F2');
+  assert.strictEqual(createdAlteration.notificationsSent, 2);
+  assert.ok(db.notifications.length >= notificationsBefore + 2);
+  assert.ok(db.audit.some((row) => row.resource === 'StaffPeriodAlteration'));
+  pass('HOD creates a temporary substitution, notifies both faculty and audits it');
+
+  const managerAlterations = await alterationService.listAlterations({
+    user: facultyUser('UH'),
+    query: { limit: 100 },
+  });
+  assert.ok(managerAlterations.rows.some((row) => row.alterationId === createdAlteration.alterationId));
+  const originalFacultyAlterations = await alterationService.listAlterations({
+    user: facultyUser('U1'),
+    query: { limit: 100 },
+  });
+  assert.ok(originalFacultyAlterations.rows.some((row) => row.alterationId === createdAlteration.alterationId));
+  const replacementFacultyAlterations = await alterationService.listAlterations({
+    user: facultyUser('U2'),
+    query: { limit: 100 },
+  });
+  assert.ok(replacementFacultyAlterations.rows.some((row) => row.alterationId === createdAlteration.alterationId));
+  const unrelatedFacultyAlterations = await alterationService.listAlterations({
+    user: facultyUser('U3'),
+    query: { limit: 100 },
+  });
+  assert.strictEqual(unrelatedFacultyAlterations.rows.length, 0);
+  pass('faculty alteration history is scoped to original and replacement faculty');
 
   setNow('2026-11-23T10:30:00+05:30');
   const hodList = await service.listRecords(facultyUser('UH'), { limit: 100 });

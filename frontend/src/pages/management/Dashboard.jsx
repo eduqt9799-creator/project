@@ -7,7 +7,7 @@ import {
   PageHeader, ProgressBar, StatCard, StatusBadge,
 } from '../../components/ui';
 import {
-  IconAttendance, IconBook, IconBooks, IconBuilding, IconClipboard, IconExam, IconMarks,
+  IconAttendance, IconBook, IconBooks, IconBuilding, IconClipboard, IconClock, IconExam, IconMarks,
   IconMegaphone, IconShield, IconUsers, IconUser,
 } from '../../components/Icons';
 
@@ -111,6 +111,24 @@ const ManagementDashboard = ({ variant }) => {
           <StatCard key={s.key} label={s.label} value={s.value} hint={s.hint} icon={s.icon} tone={s.tone || ''} />
         ))}
       </Grid>
+
+      {variant === 'hod' || variant === 'admin' ? (
+        <div className="mt-2">
+          <SectionCard
+            title="Staff period alterations"
+            subtitle="Substitute, permanently move or exchange faculty periods without touching submitted attendance"
+            action={(
+              <Link className="btn btn-primary btn-sm" to={variant === 'hod' ? '/hod/period-alterations' : '/admin/period-alterations'}>
+                <IconClock size={15} />Manage alterations
+              </Link>
+            )}
+          >
+            <div className="muted">
+              Temporary substitutions apply to one date only. Permanent changes update future timetable rows. Both faculty members are notified automatically, and period attendance is synchronized for open periods.
+            </div>
+          </SectionCard>
+        </div>
+      ) : null}
 
       <div className="grid grid-2 mt-2">
         <SectionCard title="Recent attendance" subtitle="Latest sessions recorded">

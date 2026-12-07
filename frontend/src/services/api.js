@@ -174,6 +174,11 @@ export const timetableApi = {
   /** Active subject allocations for the grid's subject/faculty pickers. */
   allocations: (params) => http.get('/timetable/allocations', params),
 };
+export const staffPeriodAlterationsApi = {
+  list: (params) => http.get('/staff-period-alterations', params),
+  options: (params) => http.get('/staff-period-alterations/options', params),
+  create: (body) => http.post('/staff-period-alterations', body),
+};
 export const examsApi = resource('/exams');
 export const departmentsApi = resource('/departments');
 
@@ -212,6 +217,9 @@ export const periodAttendanceApi = {
   list: (params) => http.get('/faculty-period-attendance', params),
   missed: (params) => http.get('/faculty-period-attendance/missed', params),
   get: (id) => http.get(`/faculty-period-attendance/${id}`),
+  detail: (id) => http.get(`/faculty-period-attendance/${id}`),
+  generatePdf: (id) => http.post(`/faculty-period-attendance/${id}/pdf`),
+  downloadPdf: (id) => downloadFromUrl(`${api.defaults.baseURL}/faculty-period-attendance/${id}/pdf`, 'period-attendance.pdf'),
   submit: (body) => http.post('/faculty-period-attendance/submit', body),
   requestCorrection: (id, body) => http.post(`/faculty-period-attendance/${id}/correction-request`, body),
   decideCorrection: (id, body) => http.post(`/faculty-period-attendance/${id}/correction-decision`, body),

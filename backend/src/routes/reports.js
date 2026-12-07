@@ -25,7 +25,7 @@ const REPORTS = {
   subject_allocations: { label: 'Subject Allocation', columns: ['semester', 'subjectCode', 'subjectName', 'facultyName', 'assignedDate', 'status'], sort: bySemesterThenCode },
   materials: { label: 'Study Materials', columns: ['title', 'subjectCode', 'subjectName', 'semester', 'facultyName', 'fileUrl', 'uploadedDate'], sort: bySemesterThenCode },
   assignments: { label: 'Assignments', columns: ['title', 'subjectCode', 'subjectName', 'semester', 'assignedDate', 'dueDate'], sort: bySemesterThenCode },
-  attendance: { label: 'Attendance', columns: ['date', 'registerNumber', 'studentName', 'subjectCode', 'subjectName', 'semester', 'status', 'facultyName'], sort: (a, b) => String(a.date || '').localeCompare(String(b.date || '')) || byRegisterNumber(a, b) },
+  attendance: { label: 'Attendance', columns: ['attendanceRecordId', 'date', 'day', 'periodNumber', 'section', 'registerNumber', 'studentName', 'subjectCode', 'subjectName', 'semester', 'status', 'facultyName', 'submissionTime'], sort: (a, b) => String(a.date || '').localeCompare(String(b.date || '')) || byRegisterNumber(a, b) },
   marks: { label: 'Marks', columns: ['registerNumber', 'studentName', 'subjectCode', 'semester', 'internalMark', 'examMark', 'assignmentMark'], sort: byRegisterNumber },
   timetable: { label: 'Timetable', columns: ['day', 'startTime', 'endTime', 'subjectCode', 'subjectName', 'semester'], sort: (a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')) },
   exams: { label: 'Exams', columns: ['examName', 'examType', 'subjectCode', 'semester', 'date', 'startTime', 'endTime', 'room'], sort: (a, b) => String(a.date || '').localeCompare(String(b.date || '')) },
@@ -58,7 +58,25 @@ const dataFor = {
   subject_allocations: () => dataService.subjectAllocations(),
   materials: () => dataService.materials(),
   assignments: () => dataService.assignments(),
-  attendance: () => dataService.attendance(),
+  attendance: async () => {
+    const rows = await dataService.attendance();
+    return rows.map((row) => {
+      const text = String(row.date || '').slice(0, 10);
+      let day = '';
+      if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+        const date = new Date(`${text}T12:00:00+05:30`);
+        if (!Number.isNaN(date.getTime())) {
+          day = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', weekday: 'long' }).format(date);
+        }
+      }
+      return {
+        ...row,
+        day,
+        attendanceRecordId: String(row.attendanceSessionId || row.attendanceId || ''),
+        submissionTime: String(row.markedAt || row.updatedAt || ''),
+      };
+    });
+  },
   marks: () => dataService.marks(),
   timetable: () => dataService.timetable(),
   exams: () => dataService.exams().catch(() => []),

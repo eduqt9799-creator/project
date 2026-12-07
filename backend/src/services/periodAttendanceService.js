@@ -6,6 +6,7 @@ const { SINGLE_DEPARTMENT } = require('../config/department');
 const { ApiError, badRequest, forbidden, notFound } = require('../middleware/error');
 const { resolveFacultyRow, allocationsFor } = require('../utils/facultyScope');
 const { byRegisterNumber } = require('../utils/naturalSort');
+const { applyPeriodAlterations, alterationForRecord, normalizeAlteration } = require('../utils/periodAlterations');
 
 const TZ = process.env.ATTENDANCE_TIMEZONE || 'Asia/Kolkata';
 const IST_OFFSET = '+05:30';
@@ -100,6 +101,25 @@ const istLabel = (iso) => {
   }).format(value);
 };
 
+/**
+ * The weekday is always derived from the actual attendance date in the
+ * attendance timezone (never from the report-generation date), so historical
+ * records keep the correct day even when viewed much later.
+ */
+const dayFor = (dateStr) => {
+  const at = istAt(dateStr, '12:00');
+  return at ? istParts(at).weekday : '';
+};
+
+/** A correction label shared by the portals and every export. */
+const correctionLabel = (record) => {
+  const status = upper(record && record.submissionStatus);
+  if (status === STATUS.CORRECTION_PENDING) return 'Correction pending';
+  if (status === STATUS.CORRECTED) return 'Correction approved';
+  if (status === STATUS.MISSED && trim(record && record.correctionDecisionReason)) return 'Correction rejected';
+  return trim(record && record.correctionReason) ? 'Correction requested' : '';
+};
+
 const deadlineFor = (dateStr, endTime, settings) => {
   const end = istAt(dateStr, endTime);
   if (!end) return '';
@@ -182,6 +202,10 @@ const present = (record, now = new Date(), settings = DEFAULT_SETTINGS) => {
     ...record,
     submissionStatus: status,
     status,
+    day: dayFor(record.attendanceDate),
+    attendanceRecordId: record.recordId,
+    periodLabel: record.periodNumber ? `Period ${record.periodNumber}` : '',
+    correctionStatus: correctionLabel({ ...record, submissionStatus: status }),
     isMissed: status === STATUS.MISSED,
     isActionable: status === STATUS.OPEN || status === STATUS.UPCOMING,
     deadlineLabel: deadline ? istLabel(deadline.toISOString()) : '',
@@ -507,7 +531,7 @@ const facultyForSlot = (row, facultyRows, allocations) => {
   };
 };
 
-const buildCandidates = ({ date, timetable, subjects, allocations, faculty, now }) => {
+const buildCandidates = ({ date, timetable, subjects, allocations, faculty, alterations = [], now }) => {
   const dayDate = istAt(date, '12:00');
   const { weekday } = istParts(dayDate || now);
   const rows = timetable.filter((row) => {
@@ -521,7 +545,7 @@ const buildCandidates = ({ date, timetable, subjects, allocations, faculty, now 
     return Boolean(start && end && end.getTime() > start.getTime());
   });
   const positions = periodNumbersFor(rows);
-  return rows.map((row) => {
+  const candidates = rows.map((row) => {
     const section = sectionOf(row.section);
     const periodNumber =
       numeric(row.periodNumber) ||
@@ -549,6 +573,7 @@ const buildCandidates = ({ date, timetable, subjects, allocations, faculty, now 
       departmentName: trim(row.departmentName) || SINGLE_DEPARTMENT.departmentName,
     };
   });
+  return applyPeriodAlterations(candidates, alterations, date);
 };
 
 const slotFields = (row) => ({
@@ -572,7 +597,13 @@ const changedSlots = (existing, candidate, settings) => {
 };
 
 const loadContext = async () => {
-  const [timetable, subjects, allocations, faculty, records, sessions, users] = await Promise.all([
+  const attendancePromise = typeof dataService.attendance === 'function'
+    ? dataService.attendance().catch(() => [])
+    : Promise.resolve([]);
+  const alterationsPromise = typeof dataService.staffPeriodAlterations === 'function'
+    ? dataService.staffPeriodAlterations().catch(() => [])
+    : Promise.resolve([]);
+  const [timetable, subjects, allocations, faculty, records, sessions, users, attendance, alterations] = await Promise.all([
     dataService.timetable(),
     dataService.subjects(),
     dataService.subjectAllocations(),
@@ -580,6 +611,8 @@ const loadContext = async () => {
     dataService.facultyPeriodAttendance(),
     dataService.attendanceSessions().catch(() => []),
     dataService.users().catch(() => []),
+    attendancePromise,
+    alterationsPromise,
   ]);
   return {
     timetable,
@@ -588,6 +621,8 @@ const loadContext = async () => {
     faculty,
     sessions,
     users,
+    attendance,
+    alterations: (alterations || []).map(normalizeAlteration),
     records: records.map(normalizeRecord),
     notifications: null,
   };
@@ -602,6 +637,7 @@ const ensureDateRecords = async (date, ctx, settings, actor, now = new Date()) =
     subjects: ctx.subjects,
     allocations: ctx.allocations,
     faculty: ctx.faculty,
+    alterations: ctx.alterations || [],
     now,
   });
 
@@ -627,6 +663,7 @@ const ensureDateRecords = async (date, ctx, settings, actor, now = new Date()) =
       return;
     }
     if (TERMINAL.has(current.submissionStatus) || current.submissionStatus === STATUS.CORRECTION_PENDING) return;
+    if (current.submissionStatus === STATUS.MISSED) return;
     if (!changedSlots(current, candidate, settings)) return;
     patches.push({
       id: current.recordId,
@@ -759,7 +796,98 @@ const notifyRecord = (index, record, ctx, eventType, title, message, type) => {
 };
 
 const sessionKeyOf = (row) =>
-  [trim(row.departmentId), trim(row.date), numeric(row.semester), sectionOf(row.section), upper(row.subjectCode), numeric(row.periodNumber)].join('|');
+  [
+    trim(row.departmentId),
+    trim(row.date || row.attendanceDate),
+    numeric(row.semester),
+    sectionOf(row.section),
+    upper(row.subjectCode),
+    numeric(row.periodNumber),
+  ].join('|');
+
+const sessionForRecord = async (record) => {
+  const sessions = await dataService.attendanceSessions().catch(() => []);
+  return sessions.find((session) => sessionKeyOf(session) === sessionKeyOf(record)) || null;
+};
+
+const summarizeStudentList = (students) => {
+  let presentCount = 0;
+  let absentCount = 0;
+  let odCount = 0;
+  (students || []).forEach((student) => {
+    const status = trim(student && student.status).toLowerCase();
+    if (status === 'present') presentCount += 1;
+    else if (status === 'absent') absentCount += 1;
+    else if (status === 'on_duty') odCount += 1;
+  });
+  const graded = presentCount + absentCount;
+  return {
+    totalStudents: (students || []).length,
+    present: presentCount,
+    absent: absentCount,
+    onDuty: odCount,
+    percentage: graded ? Number(((presentCount / graded) * 100).toFixed(2)) : 0,
+    hasAttendance: (students || []).some((student) => Boolean(trim(student && student.status))),
+  };
+};
+
+const summarizeAttendanceRows = (rows) => {
+  const students = (rows || []).map((row) => ({ status: trim(row.status).toLowerCase() }));
+  return summarizeStudentList(students);
+};
+
+/** Session-key -> live counts, so every list row can show Total / P / A / OD. */
+const buildAttendanceSummaryIndex = (sessions, attendance) => {
+  const rowsBySession = new Map();
+  (attendance || []).forEach((row) => {
+    const sessionId = trim(row.attendanceSessionId);
+    if (!sessionId) return;
+    if (!rowsBySession.has(sessionId)) rowsBySession.set(sessionId, []);
+    rowsBySession.get(sessionId).push(row);
+  });
+  const index = new Map();
+  (sessions || []).forEach((session) => {
+    const sessionId = trim(session.sessionId);
+    index.set(sessionKeyOf(session), {
+      ...summarizeAttendanceRows(rowsBySession.get(sessionId) || []),
+      sessionId,
+    });
+  });
+  return index;
+};
+
+const emptyAttendanceSummary = {
+  totalStudents: 0,
+  present: 0,
+  absent: 0,
+  onDuty: 0,
+  percentage: 0,
+  hasAttendance: false,
+  sessionId: '',
+};
+
+const withAttendanceSummary = (row, index) => {
+  const summary = index.get(sessionKeyOf(row)) || emptyAttendanceSummary;
+  return {
+    ...row,
+    attendanceSessionId: summary.sessionId || '',
+    attendanceSummary: summary,
+    hasAttendance: summary.totalStudents > 0,
+  };
+};
+
+const withAlteration = (row, alterations) => {
+  const alteration = alterationForRecord(alterations, row);
+  if (!alteration) return { ...row, isAltered: false, alterationId: '' };
+  return {
+    ...row,
+    isAltered: true,
+    alterationId: alteration.alterationId,
+    alterationType: alteration.alterationType,
+    originalFacultyId: alteration.originalFacultyId,
+    originalFacultyName: alteration.originalFacultyName,
+  };
+};
 
 const sessionEvidence = (record, ctx) => {
   const key = sessionKeyOf(record);
@@ -783,6 +911,84 @@ const loadRoster = async (record) => {
     .filter((row) => trim(row.status || 'active').toLowerCase() === 'active')
     .sort(byRegisterNumber);
   return { subject, roster, departmentId };
+};
+
+const rosterForRecord = (record, students) => {
+  const departmentId = trim(record.departmentId) || SINGLE_DEPARTMENT.departmentId;
+  return (students || [])
+    .filter((row) => (trim(row.departmentId) === departmentId || !trim(row.departmentId)))
+    .filter((row) => numeric(row.semester) === numeric(record.semester))
+    .filter((row) => sectionOf(row.section) === sectionOf(record.section))
+    .filter((row) => trim(row.status || 'active').toLowerCase() === 'active')
+    .sort(byRegisterNumber);
+};
+
+const savedRowsForRecord = (record, attendance, session) => {
+  const sessionId = trim(session && session.sessionId);
+  return (attendance || []).filter((row) => {
+    if (sessionId && trim(row.attendanceSessionId) === sessionId) return true;
+    return trim(row.date || row.attendanceDate).slice(0, 10) === record.attendanceDate &&
+      upper(row.subjectCode) === upper(record.subjectCode) &&
+      numeric(row.semester) === numeric(record.semester) &&
+      sectionOf(row.section) === sectionOf(record.section) &&
+      numeric(row.periodNumber) === numeric(record.periodNumber);
+  });
+};
+
+/** Student-wise list in ascending register-number order, with saved statuses. */
+const studentListForRecord = (record, roster, savedRows) => {
+  const byRegister = new Map();
+  (roster || []).forEach((student) => {
+    byRegister.set(upper(student.registerNumber), {
+      registerNumber: trim(student.registerNumber),
+      studentName: trim(student.name),
+      status: '',
+    });
+  });
+  (savedRows || []).forEach((row) => {
+    const key = upper(row.registerNumber);
+    const existing = byRegister.get(key);
+    byRegister.set(key, {
+      registerNumber: existing ? existing.registerNumber : trim(row.registerNumber),
+      studentName: existing ? existing.studentName : trim(row.studentName),
+      status: trim(row.status).toLowerCase(),
+    });
+  });
+  return [...byRegister.values()].sort(byRegisterNumber);
+};
+
+const detailFor = async (record, user) => {
+  const alterationsPromise = typeof dataService.staffPeriodAlterations === 'function'
+    ? dataService.staffPeriodAlterations().catch(() => [])
+    : Promise.resolve([]);
+  const [subjects, students, sessions, attendance, audits, settings, alterations] = await Promise.all([
+    dataService.subjects().catch(() => []),
+    dataService.students().catch(() => []),
+    dataService.attendanceSessions().catch(() => []),
+    typeof dataService.attendance === 'function' ? dataService.attendance().catch(() => []) : Promise.resolve([]),
+    dataService.attendanceAuditLogs().catch(() => []),
+    settingsFor(record.departmentId),
+    alterationsPromise,
+  ]);
+  const session = sessions.find((row) => sessionKeyOf(row) === sessionKeyOf(record)) || null;
+  const savedRows = savedRowsForRecord(record, attendance, session);
+  const roster = rosterForRecord(record, students);
+  const studentList = studentListForRecord(record, roster, savedRows);
+  const subject = subjects.find(
+    (row) =>
+      upper(row.subjectCode) === upper(record.subjectCode) &&
+      numeric(row.semester) === numeric(record.semester) &&
+      (!trim(row.departmentId) || trim(row.departmentId) === (trim(record.departmentId) || SINGLE_DEPARTMENT.departmentId))
+  );
+  return {
+    ...withAlteration({ ...present(record, new Date(), settings), subjectName: trim(record.subjectName) || (subject ? trim(subject.subjectName) : '') }, alterations),
+    attendanceSessionId: session ? trim(session.sessionId) : '',
+    attendanceSummary: summarizeStudentList(studentList),
+    students: studentList,
+    audits: (audits || [])
+      .filter((row) => trim(row.recordId) === record.recordId)
+      .sort((a, b) => trim(a.timestamp).localeCompare(trim(b.timestamp))),
+  };
 };
 
 const validateEntries = async (record, entries, user) => {
@@ -1110,35 +1316,53 @@ const facultyScopeFor = async (me) => {
 
 const queryRecords = async (user, query = {}) => {
   const departmentId = user.role === 'admin' ? trim(query.departmentId) : user.departmentId || SINGLE_DEPARTMENT.departmentId;
-  const [settings, rows, me] = await Promise.all([
+  const sessionsPromise = typeof dataService.attendanceSessions === 'function'
+    ? dataService.attendanceSessions().catch(() => [])
+    : Promise.resolve([]);
+  const attendancePromise = typeof dataService.attendance === 'function'
+    ? dataService.attendance().catch(() => [])
+    : Promise.resolve([]);
+  const alterationsPromise = typeof dataService.staffPeriodAlterations === 'function'
+    ? dataService.staffPeriodAlterations().catch(() => [])
+    : Promise.resolve([]);
+  const [settings, rows, me, sessions, attendance, alterations] = await Promise.all([
     settingsFor(departmentId),
     dataService.facultyPeriodAttendance(),
     user.role === 'faculty' ? resolveFacultyRow(user) : Promise.resolve(null),
+    sessionsPromise,
+    attendancePromise,
+    alterationsPromise,
   ]);
   const now = new Date();
   const allocated = user.role === 'faculty' ? await facultyScopeFor(me) : new Set();
   let records = rows.map(normalizeRecord).filter((row) => inScope(row, user, departmentId));
   if (user.role === 'faculty') records = records.filter((row) => facultyMatches(row, me) || allocated.has(subjectKey(row)));
+  const summaryIndex = buildAttendanceSummaryIndex(sessions, attendance);
 
   const date = trim(query.date);
   const startDate = trim(query.startDate || query.from);
   const endDate = trim(query.endDate || query.to);
   const status = upper(query.status || query.submissionStatus);
   const missedOnly = trim(query.missedOnly).toLowerCase() === 'true' || upper(query.status) === STATUS.MISSED;
+  const day = trim(query.day);
 
-  let result = records.map((row) => present(row, now, settings));
+  let result = records.map((row) =>
+    withAttendanceSummary(withAlteration(present(row, now, settings), alterations), summaryIndex)
+  );
   if (date) result = result.filter((row) => row.attendanceDate === date);
   if (startDate) result = result.filter((row) => row.attendanceDate >= startDate);
   if (endDate) result = result.filter((row) => row.attendanceDate <= endDate);
+  if (day) result = result.filter((row) => String(row.day || '').toLowerCase() === day.toLowerCase());
   if (status) result = result.filter((row) => row.submissionStatus === status);
   if (missedOnly && !status) result = result.filter((row) => row.submissionStatus === STATUS.MISSED);
   if (query.facultyId) result = result.filter((row) => trim(row.facultyId) === trim(query.facultyId));
   if (query.subjectCode) result = result.filter((row) => upper(row.subjectCode) === upper(query.subjectCode));
+  if (query.subjectName) result = result.filter((row) => trim(row.subjectName).toLowerCase().includes(trim(query.subjectName).toLowerCase()));
   if (query.semester) result = result.filter((row) => numeric(row.semester) === numeric(query.semester));
   if (query.section) result = result.filter((row) => sectionOf(row.section) === sectionOf(query.section));
   if (query.periodNumber) result = result.filter((row) => numeric(row.periodNumber) === numeric(query.periodNumber));
   if (query.search) {
-    result = result.filter((row) => dataService.matchesSearch(row, query.search, ['facultyName', 'facultyId', 'subjectCode', 'subjectName', 'section', 'attendanceDate', 'submissionStatus']));
+    result = result.filter((row) => dataService.matchesSearch(row, query.search, ['facultyName', 'facultyId', 'subjectCode', 'subjectName', 'section', 'attendanceDate', 'submissionStatus', 'day', 'recordId']));
   }
 
   result.sort((a, b) => {
@@ -1149,7 +1373,7 @@ const queryRecords = async (user, query = {}) => {
     return String(a.subjectCode).localeCompare(String(b.subjectCode)) || String(a.section).localeCompare(String(b.section));
   });
 
-  return { rows: result, settings, me, now, departmentId };
+  return { rows: result, settings, me, now, departmentId, sessions, attendance };
 };
 
 const listRecords = async (user, query) => {
@@ -1176,7 +1400,10 @@ const todayFor = async (user, actor) => {
   await ensureDateRecords(today, ctx, settings, actor, now);
   const me = user.role === 'faculty' ? await resolveFacultyRow(user) : null;
   const allocated = user.role === 'faculty' ? await facultyScopeFor(me) : new Set();
-  let rows = ctx.records.filter((row) => row.attendanceDate === today).map((row) => present(row, now, settings));
+  const summaryIndex = buildAttendanceSummaryIndex(ctx.sessions, ctx.attendance);
+  let rows = ctx.records
+    .filter((row) => row.attendanceDate === today)
+    .map((row) => withAttendanceSummary(withAlteration(present(row, now, settings), ctx.alterations), summaryIndex));
   if (user.role === 'faculty') rows = rows.filter((row) => facultyMatches(row, me) || allocated.has(subjectKey(row)));
   rows.sort((a, b) => numeric(a.periodNumber) - numeric(b.periodNumber) || String(a.subjectCode).localeCompare(String(b.subjectCode)));
   return { date: today, serverTime: now.toISOString(), timezone: TZ, settings, rows, summary: summarize(rows) };
@@ -1190,6 +1417,52 @@ const missedFor = async (user, query = {}) => {
 const exportRows = async (user, query = {}) => {
   const { rows } = await queryRecords(user, query);
   return rows;
+};
+
+/**
+ * Student-level export used by the Excel/Google Sheets friendly CSV download.
+ * Every row repeats the full period header (including Attendance Record ID and
+ * Day) so the file is self-describing even when opened as a flat sheet.
+ */
+const exportStudentRows = async (user, query = {}) => {
+  const { rows } = await queryRecords(user, query);
+  const attendancePromise = typeof dataService.attendance === 'function'
+    ? dataService.attendance().catch(() => [])
+    : Promise.resolve([]);
+  const [students, sessions, attendance] = await Promise.all([
+    dataService.students().catch(() => []),
+    dataService.attendanceSessions().catch(() => []),
+    attendancePromise,
+  ]);
+  const output = [];
+  rows.forEach((record) => {
+    const session = sessions.find((row) => sessionKeyOf(row) === sessionKeyOf(record)) || null;
+    const roster = rosterForRecord(record, students);
+    const savedRows = savedRowsForRecord(record, attendance, session);
+    const studentList = studentListForRecord(record, roster, savedRows);
+    studentList.forEach((student) => {
+      output.push({
+        attendanceRecordId: record.recordId,
+        attendanceDate: record.attendanceDate,
+        day: record.day || dayFor(record.attendanceDate),
+        periodNumber: record.periodNumber,
+        facultyId: record.facultyId,
+        facultyName: record.facultyName,
+        subjectCode: record.subjectCode,
+        subjectName: record.subjectName,
+        semester: record.semester,
+        section: record.section,
+        submissionStatus: record.submissionStatus,
+        correctionStatus: correctionLabel(record),
+        actualSubmissionTime: record.actualSubmissionTime,
+        submissionDeadline: record.submissionDeadline,
+        registerNumber: student.registerNumber,
+        studentName: student.studentName,
+        studentStatus: student.status,
+      });
+    });
+  });
+  return output;
 };
 
 const reconcile = async (options = {}) => {
@@ -1344,6 +1617,8 @@ module.exports = {
   deadlineOf,
   statusFor,
   present,
+  dayFor,
+  correctionLabel,
   normalizeRecord,
   recordIdFor,
   settingsFor,
@@ -1361,6 +1636,9 @@ module.exports = {
   todayFor,
   missedFor,
   exportRows,
+  exportStudentRows,
+  detailFor,
+  sessionForRecord,
   summarize,
   reconcile,
   loadContext,

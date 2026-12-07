@@ -11,6 +11,23 @@ import { SEMESTERS } from '../student/index';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const DAY_OPTIONS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const dmyDate = (value) => {
+  if (!value) return '—';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+  return match ? `${match[3]}-${match[2]}-${match[1]}` : String(value);
+};
+const dayOf = (row) => {
+  if (row.day) return row.day;
+  const text = String(row.date || row.attendanceDate || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return '—';
+  const date = new Date(`${text}T12:00:00+05:30`);
+  return Number.isNaN(date.getTime()) ? '—' : DAY_OPTIONS[date.getDay() === 0 ? 6 : date.getDay() - 1] || '—';
+};
+const stampOf = (value) => {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+};
 
 /** Every status a register may carry — Present / Absent / On Duty. */
 const STATUS_OPTIONS = [
@@ -508,14 +525,19 @@ export const AttendanceHistoryPage = ({ canReopen = false }) => {
                   keyField="attendanceId"
                   emptyTitle="No attendance records available."
                   columns={[
-                    { key: 'date', header: 'Date' },
+                    { key: 'attendanceRecordId', header: 'Record ID', render: (r) => <span className="mono">{r.attendanceRecordId || r.attendanceSessionId || '—'}</span> },
+                    { key: 'date', header: 'Date', render: (r) => dmyDate(r.date) },
+                    { key: 'day', header: 'Day', render: dayOf },
                     { key: 'registerNumber', header: 'Register Number', render: (r) => <span className="mono strong">{r.registerNumber}</span> },
                     { key: 'studentName', header: 'Student' },
                     { key: 'subjectCode', header: 'Subject', render: (r) => <span className="mono">{r.subjectCode}</span> },
                     { key: 'subjectName', header: 'Subject Name' },
                     { key: 'semester', header: 'Semester', className: 'num' },
+                    { key: 'section', header: 'Section' },
+                    { key: 'periodNumber', header: 'Period', className: 'num', render: (r) => (r.periodNumber ? `P${r.periodNumber}` : '—') },
                     { key: 'status', header: 'Status', render: (r) => <StatusBadge status={r.status} /> },
-                    { key: 'facultyName', header: 'Marked By' },
+                    { key: 'facultyName', header: 'Staff Name' },
+                    { key: 'submissionTime', header: 'Submission Time', render: (r) => stampOf(r.submissionTime || r.updatedAt) },
                     ...(isAdmin ? [{ key: 'departmentName', header: 'Department' }] : []),
                     ...(canReopen ? [{
                       key: '__actions',
@@ -552,13 +574,17 @@ export const AttendanceHistoryPage = ({ canReopen = false }) => {
                   emptyTitle="No period sessions yet."
                   emptyDescription="Mark attendance with a period chosen on the Attendance page to create a timed session with a PDF."
                   columns={[
-                    { key: 'date', header: 'Date' },
+                    { key: 'attendanceRecordId', header: 'Record ID', render: (r) => <span className="mono">{r.attendanceRecordId || r.sessionId}</span> },
+                    { key: 'date', header: 'Date', render: (r) => dmyDate(r.date) },
+                    { key: 'day', header: 'Day', render: dayOf },
                     { key: 'subjectCode', header: 'Subject', render: (r) => <span className="mono strong">{r.subjectCode}</span> },
+                    { key: 'subjectName', header: 'Subject Name' },
                     { key: 'section', header: 'Section' },
                     { key: 'periodNumber', header: 'Period', className: 'num' },
                     { key: 'time', header: 'Class Time', render: (r) => (r.startTime ? `${r.startTime} - ${r.endTime}` : '—') },
                     { key: 'counts', header: 'P / A / OD', render: (r) => `${Number(r.presentCount || 0)} / ${Number(r.absentCount || 0)} / ${Number(r.odCount || 0)}` },
-                    { key: 'facultyName', header: 'Marked By' },
+                    { key: 'facultyName', header: 'Staff Name' },
+                    { key: 'submissionTime', header: 'Submission Time', render: (r) => stampOf(r.submissionTime || r.updatedAt) },
                     {
                       key: 'verifiedAt',
                       header: 'Verified',

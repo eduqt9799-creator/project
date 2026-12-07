@@ -25,8 +25,24 @@ const daysAgo = (days) => {
   return date.toISOString().slice(0, 10);
 };
 
-const dateText = (value) => (value ? String(value) : '-');
+const dateText = (value) => {
+  if (!value) return '-';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+  return match ? `${match[3]}-${match[2]}-${match[1]}` : String(value);
+};
 const timeText = (value) => (value ? String(value) : '-');
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const dayText = (row) => {
+  if (row.day) return row.day;
+  const text = String(row.attendanceDate || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return '-';
+  const date = new Date(`${text}T12:00:00+05:30`);
+  return Number.isNaN(date.getTime()) ? '-' : DAYS[date.getDay()] || '-';
+};
+const summaryText = (summary) => {
+  if (!summary || !summary.totalStudents) return '-';
+  return `${summary.present || 0}P / ${summary.absent || 0}A${summary.onDuty ? ` / ${summary.onDuty}OD` : ''} of ${summary.totalStudents} (${summary.percentage || 0}%)`;
+};
 const stampText = (value) => {
   if (!value) return '-';
   const date = new Date(value);
@@ -431,6 +447,144 @@ const DecisionModal = ({ open, record, onClose, onDone }) => {
   );
 };
 
+const DetailModal = ({ open, record, onClose }) => {
+  const toast = useToast();
+  const [detail, setDetail] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [working, setWorking] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open || !record) return undefined;
+    let cancelled = false;
+    setDetail(null);
+    setError('');
+    setLoading(true);
+    periodAttendanceApi
+      .get(record.recordId)
+      .then((res) => { if (!cancelled) setDetail(res.data); })
+      .catch((err) => { if (!cancelled) setError(err.message); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [open, record]);
+
+  const canPrint = detail && ['SUBMITTED', 'CORRECTED'].includes(detail.submissionStatus);
+
+  const generatePdf = async () => {
+    setWorking('generate');
+    setError('');
+    try {
+      await periodAttendanceApi.generatePdf(record.recordId);
+      toast.success('PDF generated', 'The attendance register PDF is ready to download.');
+    } catch (err) {
+      setError(err.message);
+      toast.error('PDF generation failed', err.message);
+    } finally {
+      setWorking('');
+    }
+  };
+
+  const downloadPdf = async () => {
+    setWorking('download');
+    setError('');
+    try {
+      const { fileName } = await periodAttendanceApi.downloadPdf(record.recordId);
+      toast.success('Download started', `${fileName} was downloaded.`);
+    } catch (err) {
+      setError(err.message);
+      toast.error('Download failed', err.message);
+    } finally {
+      setWorking('');
+    }
+  };
+
+  const summary = detail?.attendanceSummary || {};
+  const students = detail?.students || [];
+
+  return (
+    <Modal
+      open={open}
+      title="Period attendance details"
+      size="wide"
+      onClose={working ? () => {} : onClose}
+      footer={(
+        <>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={Boolean(working)}>Close</button>
+          {canPrint ? (
+            <>
+              <button type="button" className="btn btn-secondary" onClick={generatePdf} disabled={Boolean(working)}>
+                {working === 'generate' ? <span className="spinner" /> : null}Generate PDF
+              </button>
+              <button type="button" className="btn btn-primary" onClick={downloadPdf} disabled={Boolean(working)}>
+                {working === 'download' ? <span className="spinner" /> : <IconDownload size={15} />}Download PDF
+              </button>
+            </>
+          ) : null}
+        </>
+      )}
+    >
+      {error ? <div className="mb-2"><Alert tone="error" title="Could not load details">{error}</Alert></div> : null}
+      {loading ? <LoadingState label="Loading period details..." /> : null}
+      {detail ? (
+        <>
+          <div className="form-grid">
+            <div><div className="card-subtitle">Attendance Record ID</div><div className="mono">{detail.attendanceRecordId || detail.recordId}</div></div>
+            <div><div className="card-subtitle">Day</div><div>{dayText(detail)}</div></div>
+            <div><div className="card-subtitle">Date</div><div>{dateText(detail.attendanceDate)}</div></div>
+            <div><div className="card-subtitle">Period Number</div><div>{detail.periodNumber || '-'}</div></div>
+            <div><div className="card-subtitle">Staff Name</div><div>{detail.facultyName || '-'}</div></div>
+            <div><div className="card-subtitle">Subject</div><div>{detail.subjectCode} - {detail.subjectName || '-'}</div></div>
+            <div><div className="card-subtitle">Semester / Section</div><div>Sem {detail.semester} / Sec {detail.section}</div></div>
+            <div><div className="card-subtitle">Submission Time</div><div>{stampText(detail.actualSubmissionTime)}</div></div>
+            <div><div className="card-subtitle">Status</div><div><StatusBadge status={detail.submissionStatus} /></div></div>
+            <div><div className="card-subtitle">Correction Status</div><div>{detail.correctionStatus || 'None'}</div></div>
+          </div>
+
+          <div className="mt-2">
+            <Alert tone="info" title="Attendance summary">
+              Total {summary.totalStudents || 0} | Present {summary.present || 0} | Absent {summary.absent || 0} | On Duty {summary.onDuty || 0} | {summary.percentage || 0}%
+            </Alert>
+          </div>
+
+          <div className="table-wrap mt-2" style={{ maxHeight: 300, overflowY: 'auto' }}>
+            <table className="data-table">
+              <thead>
+                <tr><th scope="col">S.No</th><th scope="col">Register Number</th><th scope="col">Student Name</th><th scope="col">Attendance Status</th></tr>
+              </thead>
+              <tbody>
+                {students.length ? students.map((student, index) => (
+                  <tr key={student.registerNumber}>
+                    <td className="num">{index + 1}</td>
+                    <td className="mono">{student.registerNumber}</td>
+                    <td>{student.studentName}</td>
+                    <td><StatusBadge status={student.status || 'unmarked'} /></td>
+                  </tr>
+                )) : (
+                  <tr><td colSpan={4} className="card-subtitle">No student rows were saved for this period.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {(detail.audits || []).length ? (
+            <div className="mt-2">
+              <div className="card-subtitle">Audit / correction history</div>
+              <ul>
+                {detail.audits.map((audit, index) => (
+                  <li key={`${audit.timestamp}-${index}`}>
+                    {stampText(audit.timestamp)} - {audit.action} by {audit.actorName || audit.userName || audit.userId || '-'}
+                    {audit.reason ? `: ${audit.reason}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </Modal>
+  );
+};
+
 const ActionButton = ({ record, onMark, onCorrect }) => {
   if (record.submissionStatus === 'OPEN') {
     return <button type="button" className="btn btn-primary btn-sm" onClick={() => onMark(record)}>Mark attendance</button>;
@@ -453,6 +607,7 @@ export const StaffPeriodAttendancePage = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [modal, setModal] = useState(null);
+  const [detailRecord, setDetailRecord] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -480,12 +635,20 @@ export const StaffPeriodAttendancePage = () => {
   const closeModal = () => setModal(null);
 
   const historyColumns = [
+    { key: 'attendanceRecordId', header: 'Record ID', render: (row) => <span className="mono">{row.attendanceRecordId || row.recordId}</span> },
     { key: 'attendanceDate', header: 'Date', render: (row) => dateText(row.attendanceDate) },
-    { key: 'subject', header: 'Subject', render: (row) => `${row.subjectCode} | Sem ${row.semester} | Sec ${row.section}` },
+    { key: 'day', header: 'Day', render: dayText },
+    { key: 'subject', header: 'Subject', render: (row) => `${row.subjectCode} - ${row.subjectName || ''} | Sem ${row.semester} | Sec ${row.section}` },
     { key: 'period', header: 'Period', render: (row) => slotText(row) },
+    { key: 'summary', header: 'Summary', render: (row) => summaryText(row.attendanceSummary) },
     { key: 'status', header: 'Status', render: (row) => <StatusBadge status={row.submissionStatus} /> },
-    { key: 'deadline', header: 'Deadline', render: (row) => deadlineText(row) },
-    { key: 'action', header: 'Action', render: (row) => <ActionButton record={row} onMark={(item) => openModal('submit', item)} onCorrect={(item) => openModal('correction', item)} /> },
+    { key: 'deadline', header: 'Submission time', render: (row) => row.actualSubmissionTime ? stampText(row.actualSubmissionTime) : deadlineText(row) },
+    { key: 'action', header: 'Action', render: (row) => (
+      <div className="row-actions">
+        <ActionButton record={row} onMark={(item) => openModal('submit', item)} onCorrect={(item) => openModal('correction', item)} />
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDetailRecord(row)}>View</button>
+      </div>
+    ) },
   ];
 
   return (
@@ -529,12 +692,19 @@ export const StaffPeriodAttendancePage = () => {
             <CardBody tight>
               <DataTable
                 columns={[
+                  { key: 'date', header: 'Date', render: (row) => dateText(row.attendanceDate) },
+                  { key: 'day', header: 'Day', render: dayText },
                   { key: 'subject', header: 'Subject', render: (row) => `${row.subjectCode} | ${row.subjectName || ''}` },
                   { key: 'class', header: 'Class', render: (row) => `Sem ${row.semester} | Sec ${row.section} | P${row.periodNumber}` },
                   { key: 'time', header: 'Class time', render: (row) => `${timeText(row.scheduledStartTime)} - ${timeText(row.scheduledEndTime)}` },
                   { key: 'deadline', header: 'Deadline', render: (row) => deadlineText(row) },
                   { key: 'status', header: 'Status', render: (row) => <StatusBadge status={row.submissionStatus} /> },
-                  { key: 'action', header: 'Action', render: (row) => <ActionButton record={row} onMark={(item) => openModal('submit', item)} onCorrect={(item) => openModal('correction', item)} /> },
+                  { key: 'action', header: 'Action', render: (row) => (
+                    <div className="row-actions">
+                      <ActionButton record={row} onMark={(item) => openModal('submit', item)} onCorrect={(item) => openModal('correction', item)} />
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDetailRecord(row)}>View</button>
+                    </div>
+                  ) },
                 ]}
                 rows={rows}
                 keyField="recordId"
@@ -576,6 +746,11 @@ export const StaffPeriodAttendancePage = () => {
         onClose={closeModal}
         onDone={load}
       />
+      <DetailModal
+        open={Boolean(detailRecord)}
+        record={detailRecord}
+        onClose={() => setDetailRecord(null)}
+      />
     </>
   );
 };
@@ -589,6 +764,9 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
     semester: '',
     section: '',
     subjectCode: '',
+    subjectName: '',
+    periodNumber: '',
+    day: '',
     facultyId: '',
     search: '',
     page: 1,
@@ -603,6 +781,7 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
   const [error, setError] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [decisionRecord, setDecisionRecord] = useState(null);
+  const [detailRecord, setDetailRecord] = useState(null);
   const [working, setWorking] = useState(false);
 
   const updateFilter = (patch) => setFilters((current) => ({ ...current, ...patch, page: 1 }));
@@ -694,7 +873,7 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
       </Grid>
 
       <Card className="mt-2">
-        <CardHeader title="Filters" subtitle="All filters run on the server and stay inside your department." actions={<button type="button" className="btn btn-ghost btn-sm" onClick={() => setFilters({ from: daysAgo(14), to: today(), status: '', semester: '', section: '', subjectCode: '', facultyId: '', search: '', page: 1, limit: 25 })}>Reset</button>} />
+        <CardHeader title="Filters" subtitle="All filters run on the server and stay inside your department." actions={<button type="button" className="btn btn-ghost btn-sm" onClick={() => setFilters({ from: daysAgo(14), to: today(), status: '', semester: '', section: '', subjectCode: '', subjectName: '', periodNumber: '', day: '', facultyId: '', search: '', page: 1, limit: 25 })}>Reset</button>} />
         <CardBody>
           <div className="form-grid">
             <TextInput label="From" type="date" value={filters.from} onChange={(event) => updateFilter({ from: event.target.value })} />
@@ -704,9 +883,12 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
               options={facultyOptions.map((item) => ({ value: item.facultyId, label: item.name || item.employeeId || item.facultyId }))} />
             <SelectInput label="Semester" value={filters.semester} onChange={(event) => updateFilter({ semester: event.target.value })} placeholder="All semesters" options={SEMESTERS} />
             <SelectInput label="Section" value={filters.section} onChange={(event) => updateFilter({ section: event.target.value })} placeholder="All sections" options={SECTIONS} />
+            <SelectInput label="Day" value={filters.day} onChange={(event) => updateFilter({ day: event.target.value })} placeholder="All days" options={DAYS.map((day) => ({ value: day, label: day }))} />
+            <SelectInput label="Period number" value={filters.periodNumber} onChange={(event) => updateFilter({ periodNumber: event.target.value })} placeholder="All periods" options={[1, 2, 3, 4, 5, 6, 7, 8].map((period) => ({ value: String(period), label: `Period ${period}` }))} />
             <TextInput label="Subject code" value={filters.subjectCode} onChange={(event) => updateFilter({ subjectCode: event.target.value })} placeholder="e.g. CS301" />
+            <TextInput label="Subject name" value={filters.subjectName} onChange={(event) => updateFilter({ subjectName: event.target.value })} placeholder="e.g. Data Structures" />
             <div className="span-2">
-              <SearchBar value={filters.search} onChange={(value) => updateFilter({ search: value })} placeholder="Search faculty, subject or status..." />
+              <SearchBar value={filters.search} onChange={(value) => updateFilter({ search: value })} placeholder="Search faculty, subject, day, record ID or status..." />
             </div>
           </div>
           {settings ? (
@@ -734,26 +916,34 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
               <>
                 <DataTable
                   columns={[
+                    { key: 'recordId', header: 'Record ID', render: (row) => <span className="mono">{row.attendanceRecordId || row.recordId}</span> },
                     { key: 'date', header: 'Date', render: (row) => dateText(row.attendanceDate) },
-                    { key: 'faculty', header: 'Faculty', render: facultyLabel },
-                    { key: 'subject', header: 'Subject', render: (row) => `${row.subjectCode} | ${row.subjectName || ''}` },
-                    { key: 'class', header: 'Class', render: (row) => `Sem ${row.semester} | Sec ${row.section} | P${row.periodNumber}` },
-                    { key: 'time', header: 'Time', render: (row) => `${timeText(row.scheduledStartTime)} - ${timeText(row.scheduledEndTime)}` },
-                    { key: 'deadline', header: 'Deadline', render: (row) => deadlineText(row) },
+                    { key: 'day', header: 'Day', render: dayText },
+                    { key: 'period', header: 'Period', render: (row) => `P${row.periodNumber || '-'}` },
+                    { key: 'faculty', header: 'Staff Name', render: facultyLabel },
+                    { key: 'subject', header: 'Subject', render: (row) => `${row.subjectCode} - ${row.subjectName || ''}` },
+                    { key: 'class', header: 'Sem / Sec', render: (row) => `Sem ${row.semester} | Sec ${row.section}` },
+                    { key: 'summary', header: 'Summary', render: (row) => summaryText(row.attendanceSummary) },
                     { key: 'status', header: 'Status', render: (row) => <StatusBadge status={row.submissionStatus} /> },
+                    { key: 'correction', header: 'Correction', render: (row) => row.correctionStatus || (row.correctionReason ? 'Requested' : 'None') },
                     {
                       key: 'evidence',
-                      header: 'Evidence',
+                      header: 'Submission time',
                       render: (row) => row.actualSubmissionTime
-                        ? `Submitted ${stampText(row.actualSubmissionTime)}`
+                        ? stampText(row.actualSubmissionTime)
                         : row.missedTimestamp ? `Missed ${stampText(row.missedTimestamp)}` : '-',
                     },
                     {
                       key: 'action',
                       header: 'Action',
-                      render: (row) => row.submissionStatus === 'CORRECTION_PENDING'
-                        ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => setDecisionRecord(row)}>Review</button>
-                        : <span className="card-subtitle">{row.correctionReason ? 'Correction requested' : '-'}</span>,
+                      render: (row) => (
+                        <div className="row-actions">
+                          {row.submissionStatus === 'CORRECTION_PENDING' ? (
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setDecisionRecord(row)}>Review</button>
+                          ) : null}
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDetailRecord(row)}>View</button>
+                        </div>
+                      ),
                     },
                   ]}
                   rows={rows}
@@ -781,6 +971,11 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
         record={decisionRecord}
         onClose={() => setDecisionRecord(null)}
         onDone={load}
+      />
+      <DetailModal
+        open={Boolean(detailRecord)}
+        record={detailRecord}
+        onClose={() => setDetailRecord(null)}
       />
     </>
   );

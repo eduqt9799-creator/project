@@ -28,16 +28,18 @@ npm run install:all     # installs backend and frontend dependencies
 ```
 
 ```powershell
-# 1. Backend
-cd backend
-Copy-Item .env.example .env        # then fill in JWT_SECRET
-npm run dev                        # http://localhost:5000
+# 1. One-time environment files
+Copy-Item backend\.env.example backend\.env          # fill in JWT_SECRET
+Copy-Item frontend\.env.example frontend\.env.local  # VITE_API_BASE_URL
 
-# 2. Frontend (separate terminal)
-cd ..\frontend
-Copy-Item .env.example .env.local  # VITE_API_BASE_URL
-npm run dev                        # http://localhost:5173
+# 2. Start the server and client together
+npm run dev
+# server (API): http://localhost:5000
+# client (web): http://localhost:5173
 ```
+
+Use `npm run dev:server` or `npm run dev:client` to run only one side in a
+separate terminal.
 
 See `DEPLOYMENT.md` for the Google Sheets / Apps Script setup, the mandatory
 bridge API key, and how to bootstrap the first administrator.

@@ -14,6 +14,34 @@ const STATUS_LABELS = { present: 'Present', absent: 'Absent', on_duty: 'On Duty'
 const isSameDepartment = (user, row) => String(row.departmentId || '') === String(user.departmentId || '');
 const sameText = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 const sectionOf = (value) => String(value || '').trim().toUpperCase() || 'A';
+const TZ = process.env.ATTENDANCE_TIMEZONE || 'Asia/Kolkata';
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const dayForDate = (value) => {
+  const text = String(value || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return '';
+  const date = new Date(`${text}T12:00:00+05:30`);
+  if (Number.isNaN(date.getTime())) return '';
+  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'long' }).format(date);
+  return WEEKDAYS.includes(weekday) ? weekday : '';
+};
+const sessionPdfMeta = (session, override = {}) => ({
+  attendanceRecordId: session.sessionId || '',
+  recordId: session.sessionId || '',
+  day: dayForDate(session.date),
+  date: session.date,
+  periodNumber: session.periodNumber,
+  facultyId: session.facultyId || '',
+  facultyName: session.facultyName || '',
+  subjectCode: session.subjectCode || '',
+  subjectName: session.subjectName || '',
+  semester: session.semester,
+  section: sectionOf(session.section),
+  departmentId: session.departmentId || '',
+  departmentName: session.departmentName || '',
+  correctionStatus: '',
+  facultySubmissionTime: session.updatedAt || session.createdAt || '',
+  ...override,
+});
 const timeToMinutes = (value) => {
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(value || '').trim());
   if (!match) return NaN;
@@ -162,10 +190,18 @@ router.get(
     if (req.query.search) {
       rows = rows.filter((r) => dataService.matchesSearch(r, req.query.search, ['registerNumber', 'studentName', 'subjectCode', 'subjectName', 'facultyName']));
     }
-    const sorted = [...rows].sort((a, b) => {
-      const cmp = String(b.date).localeCompare(String(a.date));
-      return cmp !== 0 ? cmp : byRegisterNumber(a, b);
-    });
+    const sorted = [...rows]
+      .sort((a, b) => {
+        const cmp = String(b.date).localeCompare(String(a.date));
+        return cmp !== 0 ? cmp : byRegisterNumber(a, b);
+      })
+      .map((row) => ({
+        ...row,
+        day: dayForDate(row.date),
+        attendanceRecordId: String(row.attendanceSessionId || row.attendanceId || ''),
+        periodLabel: row.periodNumber ? `Period ${Number(row.periodNumber)}` : '',
+        submissionTime: String(row.markedAt || row.updatedAt || ''),
+      }));
     const { rows: pageRows, pagination } = dataService.paginate(sorted, req.query.page, req.query.limit);
     return res.json({ success: true, message: 'Operation successful', data: pageRows, pagination });
   })
@@ -628,6 +664,10 @@ router.get(
         const pdf = pdfs.find((p) => String(p.attendanceSessionId) === String(s.sessionId));
         return {
           ...s,
+          day: dayForDate(s.date),
+          attendanceRecordId: String(s.sessionId || ''),
+          periodLabel: s.periodNumber ? `Period ${Number(s.periodNumber)}` : '',
+          submissionTime: String(s.updatedAt || s.createdAt || ''),
           hasPdf: Boolean(pdf),
           pdfFileName: pdf ? pdf.fileName : '',
           pdfVersion: pdf ? Number(pdf.version || 0) : 0,
@@ -835,7 +875,11 @@ router.post(
       try {
         const pdfResult = await appsScript.post(
           'generate_attendance_pdf',
-          { attendanceSessionId: savedSession.sessionId, generatedByName: req.user.name },
+          {
+            attendanceSessionId: savedSession.sessionId,
+            generatedByName: req.user.name,
+            meta: sessionPdfMeta(savedSession),
+          },
           actorOf(req)
         );
         pdf = pdfResult.data || null;
@@ -886,7 +930,12 @@ router.post(
     await assertFacultySessionAccess(req, session);
     const result = await appsScript.post(
       'generate_attendance_pdf',
-      { attendanceSessionId: session.sessionId, generatedByName: req.user.name },
+      {
+        attendanceSessionId: session.sessionId,
+        generatedByName: req.user.name,
+        regenerate: true,
+        meta: sessionPdfMeta(session),
+      },
       actorOf(req)
     );
     const pdf = result.data || {};

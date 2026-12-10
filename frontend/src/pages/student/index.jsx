@@ -108,6 +108,8 @@ export const StudentDashboard = () => {
         <StatCard label="Exams" value={exams.total} hint="Scheduled examinations" icon={<IconExam size={20} />} />
         <StatCard label="Timetable" value={timetable.total} hint="Weekly classes" icon={<IconCalendar size={20} />} />
         <StatCard label="Unread notifications" value={notifications.unread} hint={`${notifications.total} total`} icon={<IconBell size={20} />} />
+        <StatCard label="Letters approved" value={data.letters?.approved ?? 0} hint={`${data.letters?.pendingFaculty ?? 0} pending faculty`} icon={<IconClipboard size={20} />} tone="success" />
+        <StatCard label="Letters rejected" value={data.letters?.rejected ?? 0} hint={`${data.letters?.pendingHod ?? 0} pending HOD`} icon={<IconClipboard size={20} />} tone="danger" />
       </Grid>
 
       <div className="grid grid-2 mt-2">

@@ -133,11 +133,68 @@ two departments, or be repeated across semesters).
 - Faculty submission closes at **17:00 IST**. Only HOD/Admin can reopen, and a
   reason (min. 3 characters) is required and audited.
 
+## FacultyPeriodAttendance
+
+`recordId`, `facultyId`, `facultyName`, `timetableId`, `subjectId`,
+`subjectCode`, `subjectName`, `semester`, `section`, `periodNumber`,
+`classroom`, `attendanceDate`, `scheduledStartTime`, `scheduledEndTime`, `submissionDeadline`,
+`actualSubmissionTime`, `missedTimestamp`, `submissionStatus`, `departmentId`,
+`departmentCode`, `departmentName`, `createdAt`, `updatedAt`, `originalStatus`,
+`correctionReason`, `pendingAttendanceJson`, `correctionDecisionReason`,
+`correctedBy`, `correctedByName`, `correctedAt`
+
+- Generated from the approved `Timetable` and any approved
+  `StaffPeriodAlterations`; one row per timetable/date/section/period.
+- `submissionStatus` is `UPCOMING`, `OPEN`, `SUBMITTED`, `MISSED`,
+  `CORRECTION_PENDING`, `CORRECTED` or `CANCELLED`.
+- A substituted period stores the replacement faculty on the generated row.
+  The original faculty and replacement faculty both retain alteration history.
+
+## AttendanceAuditLogs
+
+`logId`, `recordId`, `action`, `previousStatus`, `newStatus`, `performedBy`,
+`performedByName`, `performedByRole`, `reason`, `departmentId`,
+`departmentCode`, `timestamp`
+
+Append-only. One row per generation, status transition, submission, correction,
+cancellation and reconciliation change.
+
+## AttendanceSettings
+
+`settingsId`, `departmentId`, `departmentCode`, `departmentName`,
+`submissionWindowMinutes`, `graceMinutes`, `reminderMinutes`, `lookbackDays`,
+`notificationLeadTimes`, `notificationsEnabled`, `updatedBy`, `createdAt`,
+`updatedAt`
+
+- One row per department; saving again upserts instead of appending.
+- `notificationLeadTimes` is a comma-separated list such as `15,5,0`
+  (maximum 6 values, each `0..180`). `0` means "when the attendance window
+  opens"; values above `0` mean minutes before the period starts.
+- `notificationsEnabled` is `TRUE` by default. When `FALSE`, automatic class
+  reminders are skipped; missed/deadline and correction notifications are
+  unaffected.
+
+## StaffPeriodAlterations
+
+`alterationId`, `alterationType`, `alterationStatus`, `originalTimetableId`,
+`exchangeWithTimetableId`, `exchangeGroupId`, `originalAllocationId`,
+`replacementAllocationId`, `originalFacultyId`, `originalFacultyName`,
+`replacementFacultyId`, `replacementFacultyName`, `subjectId`, `subjectCode`,
+`subjectName`, `newSubjectCode`, `newSubjectName`, `semester`, `section`,
+`newSemester`, `newSection`, `originalDay`, `originalPeriodNumber`,
+`originalDate`, `originalStartTime`, `originalEndTime`, `newDay`,
+`newPeriodNumber`, `newDate`, `newStartTime`, `newEndTime`, `reason`,
+`alteredBy`, `alteredByName`, `alteredByRole`, `approvedBy`, `approvedByName`,
+`approvedAt`, `departmentId`, `departmentName`, `createdAt`, `updatedAt`
+
+Temporary timetable overlays. The base `Timetable` is never rewritten; period
+generation applies an approved alteration only to its affected date and slot.
+
 ## SubjectAllocations
 
 `allocationId`, `departmentId`, `departmentName`, `semester`, `subjectCode`,
 `subjectName`, `facultyId`, `facultyName`, `assignedDate`, `assignedBy`,
-`note`, `status`, `createdAt`, `updatedAt`
+`note`, `status`, `createdAt`, `updatedAt`, `section`
 
 - The link between a subject and the teacher who owns it. Faculty-scoped
   screens (materials, attendance, assignments, marks, students) key off this
@@ -194,11 +251,13 @@ Unique: `registerNumber` + `subjectCode` + `departmentId`.
 ## Timetable
 
 `timetableId`, `day`, `startTime`, `endTime`, `subjectCode`, `subjectName`,
-`semester`, `room`, `facultyName`, `departmentId`, `departmentName`,
-`createdAt`, `updatedAt`
+`semester`, `facultyName`, `departmentId`, `departmentName`, `createdAt`,
+`updatedAt`, `section`, `periodNumber`, `facultyId`, `updatedBy`, `status`
 
 Unique: `day` + `startTime` + `semester` + `departmentId` + `subjectCode`.
-`endTime` must be later than `startTime` (24-hour `HH:MM`).
+`endTime` must be later than `startTime` (24-hour `HH:MM`). There is no room
+column; period records leave `classroom` blank unless a timetable row supplies
+`room` or `classroom` through an external import.
 
 ## Exams
 
@@ -217,10 +276,52 @@ Unique: `subjectCode` + `date` + `departmentId`.
 ## Notifications
 
 `notificationId`, `userId`, `title`, `message`, `type`, `isRead`, `readAt`,
-`createdAt`
+`createdAt`, `link`, `entityType`, `entityId`, `recipientRole`, `eventType`,
+`relatedRecordId`, `readStatus`, `recordId`, `timetableId`, `allocationId`,
+`facultyId`, `facultyName`, `subjectId`, `subjectCode`, `subjectName`,
+`semester`, `section`, `periodNumber`, `classroom`, `notificationDate`,
+`scheduledPeriodStart`, `notificationStage`, `minutesBefore`, `sentAt`,
+`deliveryStatus`, `departmentId`, `departmentCode`
 
 `userId` holds the recipient's `userId`, or the register number / employee id
 where no linked login exists. `type` is `info`, `success`, `warning` or `error`.
+Period reminders use `eventType = PERIOD_REMINDER_<minutes>` (`15`, `5`, `0`),
+`deliveryStatus = IN_APP`, and a deep link to
+`/faculty/period-attendance?recordId=<recordId>`. The later columns were appended
+after the sheet already existed; run `setupSheets()` after deploying to add them.
+
+## StudentLetterRequests
+
+`letterRequestId`, `studentId`, `studentUserId`, `registerNumber`, `studentName`,
+`departmentId`, `departmentCode`, `departmentName`, `semester`, `section`,
+`letterType`, `letterSubject`, `letterContent`, `detailsJson`, `requestDate`,
+`requestedFromDate`, `requestedToDate`, `requestedFromTime`, `requestedToTime`,
+`reason`, `supportingDocumentUrl`, `documentUrl`, `pdfUrl`, `wordUrl`,
+`facultyId`, `facultyName`, `facultyUserId`, `facultyDecision`, `facultyRemarks`,
+`facultyReviewedAt`, `hodId`, `hodName`, `hodUserId`, `hodDecision`,
+`hodRemarks`, `hodReviewedAt`, `requestStatus`, `finalDecisionAt`,
+`resubmissionOf`, `submittedAt`, `createdAt`, `updatedAt`
+
+`letterType` is `permission`, `leave` or `od`. `requestStatus` is one of
+`PENDING_FACULTY`, `FACULTY_APPROVED_PENDING_HOD`, `REJECTED_BY_FACULTY`,
+`APPROVED`, `REJECTED_BY_HOD`. `letterSubject` / `letterContent` are frozen once
+submitted; a resubmission creates a new row whose `resubmissionOf` points at the
+original `letterRequestId`, so history is never rewritten.
+
+## LetterApprovalHistory
+
+`historyId`, `letterRequestId`, `action`, `previousStatus`, `newStatus`,
+`actorId`, `actorName`, `actorRole`, `remarks`, `departmentId`, `createdAt`
+
+Append-only. One row per submit, resubmit, faculty decision and HOD decision.
+
+## LetterNotifications
+
+`letterNotificationId`, `letterRequestId`, `userId`, `recipientRole`, `title`,
+`message`, `type`, `departmentId`, `isRead`, `createdAt`
+
+Letter-scoped mirror of `Notifications`, written in the same bridge action so the
+student/faculty/HOD portals can deep-link straight to the request.
 
 ## AuditLog
 

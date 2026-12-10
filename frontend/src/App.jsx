@@ -11,12 +11,14 @@ import {
   StudentAnnouncements, StudentAssignments, StudentAttendance, StudentDashboard,
   StudentDepartment, StudentExams, StudentMarks, StudentMaterials, StudentSubjects, StudentTimetable,
 } from './pages/student';
+import { StudentLetterHistory, StudentLetterRequest } from './pages/student/letters';
 import { AdminDashboard, FacultyDashboard, HodDashboard } from './pages/management/Dashboard';
 import { AnnouncementsPage, AttendanceHistoryPage, MarkAttendancePage } from './pages/management/AttendancePages';
 import {
   AssignmentsPage, DepartmentsPage, ExamsPage, FacultyPage, FacultyStudentsPage, HodsPage,
   MarksPage, MaterialsPage, StudentsPage, SubjectAllocationPage, SubjectsPage, TimetablePage, UsersPage,
 } from './pages/management/CrudPages';
+import { AdminLetterManagement, FacultyLetterApproval, HodLetterApproval } from './pages/management/LetterPages';
 import { DepartmentControlCenterPage, ReportsPage } from './pages/management/DepartmentPages';
 import { AdminPeriodAttendancePage, HodPeriodAttendancePage, StaffPeriodAttendancePage } from './pages/management/PeriodAttendancePages';
 import PeriodAlterationPage from './pages/management/PeriodAlterationPage';
@@ -58,6 +60,8 @@ export default function App() {
               <Route path="student/timetable" element={<StudentTimetable />} />
               <Route path="student/exams" element={<StudentExams />} />
               <Route path="student/announcements" element={<StudentAnnouncements />} />
+              <Route path="student/letters" element={<StudentLetterRequest />} />
+              <Route path="student/letter-history" element={<StudentLetterHistory />} />
               <Route path="student/profile" element={<ProfilePage />} />
             </Route>
 
@@ -76,6 +80,7 @@ export default function App() {
               <Route path="faculty/timetable" element={<TimetablePage />} />
               <Route path="faculty/exams" element={<ExamsPage />} />
               <Route path="faculty/announcements" element={<AnnouncementsPage />} />
+              <Route path="faculty/letter-approvals" element={<FacultyLetterApproval />} />
               <Route path="faculty/reports" element={<ReportsPage />} />
               <Route path="faculty/profile" element={<ProfilePage />} />
             </Route>
@@ -98,6 +103,7 @@ export default function App() {
               <Route path="hod/timetable" element={<TimetablePage />} />
               <Route path="hod/exams" element={<ExamsPage />} />
               <Route path="hod/announcements" element={<AnnouncementsPage />} />
+              <Route path="hod/letter-approvals" element={<HodLetterApproval />} />
               <Route path="hod/reports" element={<ReportsPage />} />
               <Route path="hod/profile" element={<ProfilePage />} />
             </Route>
@@ -121,6 +127,7 @@ export default function App() {
               <Route path="admin/timetable" element={<TimetablePage />} />
               <Route path="admin/exams" element={<ExamsPage />} />
               <Route path="admin/announcements" element={<AnnouncementsPage />} />
+              <Route path="admin/letters" element={<AdminLetterManagement />} />
               <Route path="admin/reports" element={<ReportsPage />} />
               <Route path="admin/profile" element={<ProfilePage />} />
             </Route>

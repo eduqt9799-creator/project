@@ -84,7 +84,7 @@ router.put(
     const row = rows.find((n) => String(n.notificationId || '') === String(req.params.id));
     if (!row) throw notFound('Notification not found');
     if (String(row.userId || '') !== String(req.user.userId)) throw forbidden('This notification belongs to another user.');
-    const result = await appsScript.post('update_notification', { id: String(req.params.id), record: { isRead: true, readAt: new Date().toISOString() } });
+    const result = await appsScript.post('update_notification', { id: String(req.params.id), record: { isRead: true, readAt: new Date().toISOString(), readStatus: 'READ' } });
     return res.json({ success: true, message: 'Notification marked as read', data: result.data });
   })
 );
@@ -97,7 +97,7 @@ router.put(
     const unread = mine.filter((n) => !toBool(n.isRead));
     for (const n of unread) {
       // eslint-disable-next-line no-await-in-loop
-      await appsScript.post('update_notification', { id: String(n.notificationId), record: { isRead: true, readAt: new Date().toISOString() } });
+      await appsScript.post('update_notification', { id: String(n.notificationId), record: { isRead: true, readAt: new Date().toISOString(), readStatus: 'READ' } });
     }
     return res.json({ success: true, message: `${unread.length} notification(s) marked as read` });
   })

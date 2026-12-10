@@ -44,7 +44,8 @@ var DEPARTMENT_OWNED_TABLES = [
   'AttendanceSessions', 'AttendancePdfs', 'FacultyPeriodAttendance',
   'AttendanceAuditLogs', 'AttendanceSettings', 'SubjectAllocations',
   'Materials', 'Assignments', 'AssignmentSubmissions', 'Marks', 'Timetable',
-  'Exams', 'Announcements',
+  'Exams', 'Announcements', 'StudentLetterRequests', 'LetterApprovalHistory',
+  'LetterNotifications',
 ];
 
 // ------------------------------------------------------------------ schema
@@ -94,7 +95,7 @@ var SCHEMA = {
   FacultyPeriodAttendance: [
     'recordId', 'facultyId', 'facultyName', 'timetableId', 'subjectId',
     'subjectCode', 'subjectName', 'semester', 'section', 'periodNumber',
-    'attendanceDate', 'scheduledStartTime', 'scheduledEndTime',
+    'classroom', 'attendanceDate', 'scheduledStartTime', 'scheduledEndTime',
     'submissionDeadline', 'actualSubmissionTime', 'missedTimestamp',
     'submissionStatus', 'departmentId', 'departmentCode', 'departmentName',
     'createdAt', 'updatedAt', 'originalStatus', 'correctionReason',
@@ -109,6 +110,7 @@ var SCHEMA = {
   AttendanceSettings: [
     'settingsId', 'departmentId', 'departmentCode', 'departmentName',
     'submissionWindowMinutes', 'graceMinutes', 'reminderMinutes', 'lookbackDays',
+    'notificationLeadTimes', 'notificationsEnabled',
     'updatedBy', 'createdAt', 'updatedAt',
   ],
   StaffPeriodAlterations: [
@@ -166,10 +168,34 @@ var SCHEMA = {
     'publishDate', 'targetRole', 'departmentId', 'departmentName', 'createdBy',
     'createdByName', 'createdAt', 'updatedAt', 'updatedBy',
   ],
+  StudentLetterRequests: [
+    'letterRequestId', 'studentId', 'studentUserId', 'registerNumber',
+    'studentName', 'departmentId', 'departmentCode', 'departmentName',
+    'semester', 'section', 'letterType', 'letterSubject', 'letterContent',
+    'detailsJson', 'requestDate', 'requestedFromDate', 'requestedToDate',
+    'requestedFromTime', 'requestedToTime', 'reason', 'supportingDocumentUrl',
+    'documentUrl', 'pdfUrl', 'wordUrl', 'facultyId', 'facultyName',
+    'facultyUserId', 'facultyDecision', 'facultyRemarks', 'facultyReviewedAt',
+    'hodId', 'hodName', 'hodUserId', 'hodDecision', 'hodRemarks',
+    'hodReviewedAt', 'requestStatus', 'finalDecisionAt', 'resubmissionOf',
+    'submittedAt', 'createdAt', 'updatedAt',
+  ],
+  LetterApprovalHistory: [
+    'historyId', 'letterRequestId', 'action', 'previousStatus', 'newStatus',
+    'actorId', 'actorName', 'actorRole', 'remarks', 'departmentId', 'createdAt',
+  ],
+  LetterNotifications: [
+    'letterNotificationId', 'letterRequestId', 'userId', 'recipientRole',
+    'title', 'message', 'type', 'departmentId', 'isRead', 'createdAt',
+  ],
   Notifications: [
     'notificationId', 'userId', 'title', 'message', 'type', 'isRead', 'readAt',
     'createdAt', 'link', 'entityType', 'entityId', 'recipientRole',
-    'eventType', 'relatedRecordId', 'readStatus',
+    'eventType', 'relatedRecordId', 'readStatus', 'recordId', 'timetableId',
+    'allocationId', 'facultyId', 'facultyName', 'subjectId', 'subjectCode',
+    'subjectName', 'semester', 'section', 'periodNumber', 'classroom',
+    'notificationDate', 'scheduledPeriodStart', 'notificationStage',
+    'minutesBefore', 'sentAt', 'deliveryStatus', 'departmentId', 'departmentCode',
   ],
   AuditLog: [
     'auditId', 'action', 'resource', 'recordId', 'performedBy',
@@ -199,6 +225,9 @@ var PK = {
   Timetable: 'timetableId',
   Exams: 'examId',
   Announcements: 'announcementId',
+  StudentLetterRequests: 'letterRequestId',
+  LetterApprovalHistory: 'historyId',
+  LetterNotifications: 'letterNotificationId',
   Notifications: 'notificationId',
   AuditLog: 'auditId',
 };
@@ -225,6 +254,9 @@ var ID_PREFIX = {
   Timetable: 'TTB',
   Exams: 'EXM',
   Announcements: 'ANN',
+  StudentLetterRequests: 'SLR',
+  LetterApprovalHistory: 'LAH',
+  LetterNotifications: 'LNT',
   Notifications: 'NTF',
   AuditLog: 'AUD',
 };
@@ -280,6 +312,11 @@ var TABLE_BY_RESOURCE = {
   exams: 'Exams',
   announcement: 'Announcements',
   announcements: 'Announcements',
+  student_letter_request: 'StudentLetterRequests',
+  student_letter_requests: 'StudentLetterRequests',
+  letter_approval_history: 'LetterApprovalHistory',
+  letter_notifications: 'LetterNotifications',
+  letter_notification: 'LetterNotifications',
   notification: 'Notifications',
   notifications: 'Notifications',
   audit_log: 'AuditLog',
@@ -306,6 +343,9 @@ var DEPARTMENT_FIELD = {
   Timetable: 'departmentId',
   Exams: 'departmentId',
   Announcements: 'departmentId',
+  StudentLetterRequests: 'departmentId',
+  LetterApprovalHistory: 'departmentId',
+  LetterNotifications: 'departmentId',
 };
 
 // ----------------------------------------------------------------- plumbing
@@ -1950,6 +1990,120 @@ function doPost(e) {
 
     if (action === 'save_assignment_submission') {
       return ok_('Submission saved.', upsertBy_('AssignmentSubmissions', ['assignmentId', 'studentId'], body.record || {}));
+    }
+
+    if (action === 'update_letter_request_guarded') {
+      return ok_('Letter request updated.', withLock_(function () {
+        var id = body.id;
+        var expected = String(body.expectedStatus || '').trim();
+        var rows = readSheet_('StudentLetterRequests');
+        var existing = null;
+        for (var i = 0; i < rows.length; i += 1) {
+          if (String(rows[i].letterRequestId || '').trim() === String(id || '').trim()) {
+            existing = rows[i];
+            break;
+          }
+        }
+        if (!existing) throw new Error('No StudentLetterRequests row with id ' + id + '.');
+        if (String(existing.requestStatus || '').trim() !== expected) {
+          throw new Error('This letter request has already been processed.');
+        }
+        assertDepartment_('StudentLetterRequests', body.record || {}, id, actor);
+        var updated = updateRow_('StudentLetterRequests', id, body.record || {});
+        if (!updated) throw new Error('No StudentLetterRequests row with id ' + id + '.');
+        return updated;
+      }));
+    }
+
+    if (action === 'submit_letter_request') {
+      // Composite, single round trip: the letter row, its first history entry
+      // and the notifications are written together under the lock, so a
+      // notification can never point at a request that failed to save.
+      return ok_('Letter request submitted.', withLock_(function () {
+        var record = body.record || {};
+        assertDepartment_('StudentLetterRequests', record, null, actor);
+        var created = createRows_('StudentLetterRequests', [record])[0];
+        var id = created.letterRequestId;
+
+        var history = (body.history || []).map(function (row) {
+          var copy = {};
+          Object.keys(row || {}).forEach(function (key) { copy[key] = row[key]; });
+          copy.letterRequestId = id;
+          return copy;
+        });
+        if (history.length) createRows_('LetterApprovalHistory', history);
+
+        var notes = (body.notifications || []).map(function (row) {
+          var copy = {};
+          Object.keys(row || {}).forEach(function (key) { copy[key] = row[key]; });
+          if (!copy.entityId) copy.entityId = id;
+          if (!copy.relatedRecordId) copy.relatedRecordId = id;
+          return copy;
+        });
+        if (notes.length) createRows_('Notifications', notes);
+
+        var letterNotes = (body.letterNotifications || []).map(function (row) {
+          var copy = {};
+          Object.keys(row || {}).forEach(function (key) { copy[key] = row[key]; });
+          copy.letterRequestId = id;
+          return copy;
+        });
+        if (letterNotes.length) createRows_('LetterNotifications', letterNotes);
+
+        return { request: created, history: history, notifications: notes, letterNotifications: letterNotes };
+      }));
+    }
+
+    if (action === 'submit_letter_decision') {
+      // Decision writes are guarded by the status the caller read, so two
+      // approvers acting on the same stale screen cannot both win.
+      return ok_('Letter decision recorded.', withLock_(function () {
+        var id = body.id;
+        var expected = String(body.expectedStatus || '').trim();
+        var rows = readSheet_('StudentLetterRequests');
+        var existing = null;
+        for (var i = 0; i < rows.length; i += 1) {
+          if (String(rows[i].letterRequestId || '').trim() === String(id || '').trim()) {
+            existing = rows[i];
+            break;
+          }
+        }
+        if (!existing) throw new Error('No StudentLetterRequests row with id ' + id + '.');
+        if (String(existing.requestStatus || '').trim() !== expected) {
+          throw new Error('This letter request has already been processed.');
+        }
+        var patch = body.patch || {};
+        assertDepartment_('StudentLetterRequests', patch, id, actor);
+        var updated = updateRow_('StudentLetterRequests', id, patch);
+        if (!updated) throw new Error('No StudentLetterRequests row with id ' + id + '.');
+
+        var history = (body.history || []).map(function (row) {
+          var copy = {};
+          Object.keys(row || {}).forEach(function (key) { copy[key] = row[key]; });
+          copy.letterRequestId = id;
+          return copy;
+        });
+        if (history.length) createRows_('LetterApprovalHistory', history);
+
+        var notes = (body.notifications || []).map(function (row) {
+          var copy = {};
+          Object.keys(row || {}).forEach(function (key) { copy[key] = row[key]; });
+          if (!copy.entityId) copy.entityId = id;
+          if (!copy.relatedRecordId) copy.relatedRecordId = id;
+          return copy;
+        });
+        if (notes.length) createRows_('Notifications', notes);
+
+        var letterNotes = (body.letterNotifications || []).map(function (row) {
+          var copy = {};
+          Object.keys(row || {}).forEach(function (key) { copy[key] = row[key]; });
+          copy.letterRequestId = id;
+          return copy;
+        });
+        if (letterNotes.length) createRows_('LetterNotifications', letterNotes);
+
+        return { request: updated, history: history, notifications: notes, letterNotifications: letterNotes };
+      }));
     }
 
     if (/^create_/.test(action)) {

@@ -109,7 +109,7 @@ Re-hashes with bcrypt and rewrites the stored hash.
 | GET | `/notifications` | any | Own notifications (`isRead`, `type`) + `unreadCount` |
 | GET | `/notifications/recipients` | admin, hod | Recipient picker (HOD scoped to own department) |
 | POST | `/notifications` | admin, hod | Send to one user |
-| PUT | `/notifications/:id/read` | any | Mark own notification read |
+| PUT | `/notifications/:id/read` | any | Mark own notification read (`isRead` + `readStatus`) |
 | PUT | `/notifications/read-all` | any | Mark all own notifications read |
 
 ```json
@@ -118,6 +118,29 @@ POST /notifications
 ```
 
 An HOD targeting another department receives 403.
+
+## Letters (student requests)
+
+| Method | Path | Roles | Purpose |
+| --- | --- | --- | --- |
+| GET | `/letters/meta` | student,faculty,hod,admin | Letter types, concerned faculty, HOD recipients, open statuses |
+| POST | `/letters/preview` | student | Render subject + body from the submitted details |
+| POST | `/letters/render-document` | student,faculty,hod,admin | Render arbitrary content as `pdf` or `docx` |
+| GET | `/letters/export.csv` | hod,admin | Department letter register (defined before `/:id`) |
+| GET | `/letters` | student,faculty,hod,admin | Scoped list + `summary` counts |
+| GET | `/letters/:id` | student,faculty,hod,admin | One request with history |
+| POST | `/letters` | student | Submit a letter (frozen content, notifies faculty + HOD) |
+| POST | `/letters/:id/resubmit` | student | New row linked via `resubmissionOf` |
+| POST | `/letters/:id/faculty-decision` | faculty | First-level approve/reject |
+| POST | `/letters/:id/hod-decision` | hod | Final approve/reject |
+| GET | `/letters/:id/download?format=pdf\|docx` | student,faculty,hod,admin | Download the frozen letter |
+
+Students only see their own requests and only their own semester's concerned
+faculty are resolved. Faculty only see requests assigned to them; HOD and admin
+see the whole department. A decision is guarded by the expected current status:
+replaying a stale decision returns HTTP 409 with
+`This letter request has already been processed.` The original letter content is
+never mutated; approved PDF/Word downloads are served from the stored content.
 
 ## Dashboard
 
@@ -277,6 +300,55 @@ POST /attendance
   **and** a `reason` (min. 3 characters). Every reopen is audited.
 - Unknown register numbers are ignored; an empty valid roster returns 400.
 - Each affected student receives their own notification.
+
+## Period attendance (faculty timetable)
+
+| Method | Path | Roles | Purpose |
+| --- | --- | --- | --- |
+| GET | `/faculty-period-attendance/today` | faculty,hod,admin | Today's generated periods and statuses |
+| GET | `/faculty-period-attendance` | faculty,hod,admin | Paged records with filters and status summary |
+| GET | `/faculty-period-attendance/:id` | faculty,hod,admin | One generated period |
+| POST | `/faculty-period-attendance/submit` | faculty | Mark one period (`recordId`, `entries[]`) |
+| GET | `/faculty-period-attendance/missed` | faculty,hod,admin | Missed periods |
+| GET | `/faculty-period-attendance/settings` | faculty,hod,admin | Department attendance policy |
+| PUT | `/faculty-period-attendance/settings` | hod,admin | Save policy and automatic reminders |
+| POST | `/faculty-period-attendance/reconcile` | hod,admin | Generate/refresh records and notifications |
+| GET | `/faculty-period-attendance/notification-monitoring` | hod,admin | Delivery/read/attendance monitoring |
+| POST | `/faculty-period-attendance/periods` | hod,admin | Add a manual period |
+| PUT | `/faculty-period-attendance/:id/period` | hod,admin | Edit a period |
+| POST | `/faculty-period-attendance/:id/cancel` | hod,admin | Cancel a period |
+| DELETE | `/faculty-period-attendance/:id` | hod,admin | Delete a generated period |
+| POST | `/faculty-period-attendance/:id/correction-request` | faculty | Request a correction |
+| POST | `/faculty-period-attendance/:id/correction-decision` | hod,admin | Approve or reject a correction |
+| GET | `/faculty-period-attendance/:id/pdf` | faculty,hod,admin | Download the register PDF |
+| POST | `/faculty-period-attendance/:id/pdf` | faculty,hod,admin | Generate the register PDF |
+| GET | `/faculty-period-attendance/export` | hod,admin | Export department period rows as CSV |
+
+```json
+PUT /faculty-period-attendance/settings
+{ "submissionWindowMinutes": 0, "graceMinutes": 0,
+  "reminderMinutes": 10, "lookbackDays": 14,
+  "notificationLeadTimes": [15, 5, 0], "notificationsEnabled": true }
+
+GET /faculty-period-attendance/notification-monitoring?from=2026-12-01&to=2026-12-31&notificationStatus=unread&stage=5
+```
+
+- Records are generated from `Timetable` plus approved temporary alterations;
+  the scheduler reconciles them server-side every five minutes.
+- `notificationLeadTimes` defaults to `15,5,0` (max 6 values, each `0..180`).
+  `0` sends when the attendance window opens; positive values send that many
+  minutes before the period starts.
+- Reminder delivery is deduplicated per record and stage, so repeated
+  reconciliation or a scheduler restart never duplicates a notification.
+- `notification-monitoring` returns `rows`, `pagination` and
+  `summary { total, unread, read, reminders }`; filters include `from`, `to`,
+  `facultyId`, `subjectCode`, `semester`, `section`, `periodNumber`, `stage`,
+  `notificationStatus`, `status`, `search`, `page` and `limit`.
+- Faculty only see their own or allocated periods; HOD/admin are scoped to their
+  department. The period deep link is
+  `/faculty/period-attendance?recordId=<recordId>`.
+- A timetable slot/alteration is resolved for its date only. A cancelled slot
+  produces no record and is excluded from reminders.
 
 ## Assignments (extra routes)
 

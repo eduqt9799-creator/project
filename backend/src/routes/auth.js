@@ -29,6 +29,7 @@ const publicUser = (user) => ({
   departmentId: user.departmentId || '',
   departmentName: user.departmentName || '',
   status: user.status || 'active',
+  photoDataUrl: user.photoDataUrl || '',
 });
 
 const findProfile = (all, user) => {
@@ -79,6 +80,7 @@ const buildProfileResponse = async (user) => {
     semester: record && record.semester !== undefined ? Number(record.semester) : null,
     batch: record ? record.batch || '' : '',
     designation: record ? record.designation || '' : '',
+    photoDataUrl: user.photoDataUrl || record?.photoDataUrl || '',
     department: isAdmin
       ? null
       : { departmentId: SINGLE_DEPARTMENT.departmentId, departmentCode: SINGLE_DEPARTMENT.departmentCode, departmentName: SINGLE_DEPARTMENT.departmentName },
@@ -170,6 +172,16 @@ router.put(
       if (phone && !/^[0-9+\-\s]{6,15}$/.test(phone)) throw badRequest('Enter a valid phone number.', { phone: 'Invalid phone number' });
       payload.phone = phone;
     }
+    if (req.body.photoDataUrl !== undefined) {
+      const photoDataUrl = String(req.body.photoDataUrl || '').trim();
+      if (photoDataUrl && !/^data:image\/(png|jpeg|jpg|webp);base64,/.test(photoDataUrl)) {
+        throw badRequest('Invalid profile photo.', { photoDataUrl: 'Use a PNG, JPG, or WEBP image.' });
+      }
+      if (photoDataUrl.length > 2_000_000) {
+        throw badRequest('Profile photo is too large.', { photoDataUrl: 'Please use a smaller image (max ~1.5 MB).' });
+      }
+      payload.photoDataUrl = photoDataUrl;
+    }
     ['role', 'departmentId', 'status', 'passwordHash', 'userId'].forEach((field) => {
       if (req.body[field] !== undefined) {
         throw badRequest(`${field} is managed by an administrator and cannot be changed here.`, { [field]: 'Not permitted' });
@@ -185,7 +197,7 @@ router.put(
     // changes their own email cannot orphan the account from its Students record.
     const [students, faculty, hods] = await Promise.all([dataService.students(), dataService.faculty(), dataService.hods()]);
     const { row: target, key } = resolveLinkedProfile(req.user.role, { students, faculty, hods }, req.user);
-    const mirror = ['name', 'phone', ...(payload.email ? ['email'] : [])];
+    const mirror = ['name', 'phone', ...(payload.email ? ['email'] : []), ...(payload.photoDataUrl !== undefined ? ['photoDataUrl'] : [])];
     if (target && key) {
       const profilePatch = {};
       mirror.forEach((field) => { if (payload[field] !== undefined) profilePatch[field] = payload[field]; });

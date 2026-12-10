@@ -235,6 +235,30 @@ const SendNotificationButton = ({ onSent }) => {
 
 /* ---------------------------------------------------------------- profile */
 
+const readPhotoAsDataUrl = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onerror = () => reject(new Error('Could not read the selected image.'));
+  reader.onload = () => {
+    const img = new Image();
+    img.onerror = () => reject(new Error('Could not load the selected image.'));
+    img.onload = () => {
+      const max = 256;
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0,0,w,h);
+      ctx.drawImage(img, 0, 0, w, h);
+      resolve(canvas.toDataURL('image/jpeg', 0.82));
+    };
+    img.src = String(reader.result || '');
+  };
+  reader.readAsDataURL(file);
+});
+
 export const ProfilePage = () => {
   const { user, departmentName, isAdmin, refresh } = useAuth();
   const toast = useToast();
@@ -242,6 +266,7 @@ export const ProfilePage = () => {
   const [values, setValues] = useState({});
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
+  const [photoSaving, setPhotoSaving] = useState(false);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -287,6 +312,38 @@ export const ProfilePage = () => {
     }
   };
 
+  const onPhotoChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/^image\/(png|jpeg|jpg|webp)$/i.test(file.type)) { toast.error('Invalid photo', 'Use a PNG, JPG, or WEBP image.'); return; }
+    if (file.size > 4 * 1024 * 1024) { toast.error('Photo too large', 'Please choose an image under 4 MB.'); return; }
+    setPhotoSaving(true);
+    try {
+      const photoDataUrl = await readPhotoAsDataUrl(file);
+      await authApi.updateProfile({ photoDataUrl });
+      await refresh();
+      toast.success('Profile photo updated', 'Your photo is visible across your portal.');
+    } catch (error) {
+      toast.error('Could not update photo', error.message);
+    } finally {
+      setPhotoSaving(false);
+    }
+  };
+
+  const removePhoto = async () => {
+    setPhotoSaving(true);
+    try {
+      await authApi.updateProfile({ photoDataUrl: '' });
+      await refresh();
+      toast.success('Profile photo removed');
+    } catch (error) {
+      toast.error('Could not remove photo', error.message);
+    } finally {
+      setPhotoSaving(false);
+    }
+  };
+
   if (!user) return <LoadingState label="Loading profile..." />;
 
   return (
@@ -300,11 +357,38 @@ export const ProfilePage = () => {
           </button>
         )}
       />
+      <div className="mt-2">
+        <Card>
+          <CardBody>
+            <div className="row" style={{alignItems:'center', gap:20, flexWrap:'wrap'}}>
+              {user?.photoDataUrl ? (
+                <img src={user.photoDataUrl} alt="Profile" style={{width:96,height:96,borderRadius:'50%',objectFit:'cover',border:'3px solid var(--line)', flex:'0 0 auto'}} />
+              ) : (
+                <div className={`avatar ${user?.role || ''}`} style={{width:96,height:96,fontSize:32,borderRadius:'50%', flex:'0 0 auto'}} aria-hidden="true">{String(user?.name || '?').split(/\s+/).filter(Boolean).slice(0,2).map((p)=>p[0].toUpperCase()).join('') || '?'}</div>
+              )}
+              <div style={{minWidth:220, flex:1}}>
+                <h2 style={{margin:0}}>{user?.name || 'My Profile'}</h2>
+                <p className="muted" style={{margin:'4px 0 0'}}>{String(user?.role || '').toUpperCase()}{user?.email ? ` • ${user.email}` : ''}</p>
+                <div className="row mt-2" style={{gap:8, flexWrap:'wrap'}}>
+                  <label className={`btn btn-secondary ${photoSaving ? 'disabled' : ''}`} style={{cursor: photoSaving ? 'not-allowed' : 'pointer'}}>
+                    {photoSaving ? 'Saving...' : (user?.photoDataUrl ? 'Change photo' : 'Upload photo')}
+                    <input type="file" accept="image/png,image/jpeg,image/webp" onChange={onPhotoChange} disabled={photoSaving} style={{display:'none'}} />
+                  </label>
+                  {user?.photoDataUrl ? <button type="button" className="btn btn-ghost" onClick={removePhoto} disabled={photoSaving}>Remove photo</button> : null}
+                </div>
+                <p className="muted mt-1" style={{marginBottom:0}}>JPG/PNG/WEBP. Photo appears in top bar and profile.</p>
+              </div>
+            </div>
+          </CardBody>
+        </Card>
+      </div>
+      <div className="mt-2">
       <Grid>
         <StatCard label="Role" value={String(user.role || '').toUpperCase()} icon={<IconShield size={20} />} hint="Re-authorised by the backend on every request" />
         <StatCard label="Department" value={departmentName || 'All departments'} hint={user.department?.departmentCode || 'Administrator'} icon={<IconShield size={20} />} />
         <StatCard label="Status" value={user.status === 'active' ? 'Active' : 'Inactive'} tone={user.status === 'active' ? 'success' : 'danger'} />
       </Grid>
+      </div>
       <div className="mt-2">
         <Card>
           <CardHeader title="Account details" subtitle="Changes apply immediately. Your linked academic record is updated to match." />

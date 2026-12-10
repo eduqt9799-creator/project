@@ -191,4 +191,7 @@ module.exports = {
   exams: () => list('exams'),
   announcements: () => list('announcements'),
   notifications: () => list('notifications'),
+  studentLetterRequests: () => list('student_letter_requests'),
+  letterApprovalHistory: () => list('letter_approval_history'),
+  letterNotifications: () => list('letter_notifications'),
 };

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { notificationsApi } from '../services/api';
@@ -29,6 +29,8 @@ const NAV_BY_ROLE = {
         { to: '/student/materials', label: 'Study Materials', icon: IconBooks },
         { to: '/student/assignments', label: 'Assignments', icon: IconClipboard },
         { to: '/student/marks', label: 'Marks', icon: IconMarks },
+        { to: '/student/letters', label: 'Letter Request', icon: IconClipboard },
+        { to: '/student/letter-history', label: 'My Letter Requests', icon: IconClipboard },
       ],
     },
     {
@@ -55,6 +57,7 @@ const NAV_BY_ROLE = {
         { to: '/faculty/materials', label: 'Study Materials', icon: IconBooks },
         { to: '/faculty/assignments', label: 'Assignments', icon: IconClipboard },
         { to: '/faculty/marks', label: 'Marks', icon: IconMarks },
+        { to: '/faculty/letter-approvals', label: 'Letter Approvals', icon: IconClipboard },
       ],
     },
     {
@@ -81,6 +84,7 @@ const NAV_BY_ROLE = {
         { to: '/hod/period-alterations', label: 'Period Alterations', icon: IconCalendar },
         { to: '/hod/subjects', label: 'Subject Management', icon: IconBook },
         { to: '/hod/attendance', label: 'Attendance', icon: IconAttendance },
+        { to: '/hod/letter-approvals', label: 'Letter Approvals', icon: IconClipboard },
         { to: '/hod/departments', label: 'My Department', icon: IconBuilding },
       ],
     },
@@ -114,6 +118,7 @@ const NAV_BY_ROLE = {
         { to: '/admin/period-attendance', label: 'Staff Attendance', icon: IconClock },
         { to: '/admin/period-alterations', label: 'Period Alterations', icon: IconCalendar },
         { to: '/admin/announcements', label: 'Announcements', icon: IconMegaphone },
+        { to: '/admin/letters', label: 'Student Letters', icon: IconClipboard },
       ],
     },
     {
@@ -126,7 +131,7 @@ const NAV_BY_ROLE = {
         { to: '/admin/exams', label: 'Examinations', icon: IconExam },
       ],
     },
-    { section: 'Reports', items: [{ to: '/admin/reports', label: 'Reports', icon: IconDownload }] },
+    { section: 'Reports', items: [{ to: '/admin/reports', label: 'Download Reports & History', icon: IconDownload }] },
     { section: 'Account', items: ACCOUNT_ITEMS('/admin') },
   ],
 };
@@ -134,15 +139,20 @@ const NAV_BY_ROLE = {
 const TITLES = {
   '/student/dashboard': 'Student Dashboard',
   '/student/department': 'My Department',
+  '/student/letters': 'Letter Request',
+  '/student/letter-history': 'My Letter Requests',
+  '/faculty/letter-approvals': 'Student Letter Approval',
+  '/hod/letter-approvals': 'HOD Letter Approval',
+  '/admin/letters': 'Student Letter Management',
   '/faculty/dashboard': 'Faculty Dashboard',
   '/hod/dashboard': 'HOD Dashboard',
   '/admin/dashboard': 'Admin Dashboard',
   '/hod/control-center': 'Department Control Center',
   '/hod/allocations': 'Subject Allocation',
   '/admin/allocations': 'Subject Allocation',
-  '/hod/reports': 'Department Reports',
-  '/admin/reports': 'Reports',
-  '/faculty/reports': 'My Reports',
+  '/hod/reports': 'Download Reports & History',
+  '/admin/reports': 'Download Reports & History',
+  '/faculty/reports': 'Download Reports & History',
   '/faculty/period-attendance': 'Staff Period Attendance',
   '/faculty/period-alterations': 'My Period Alterations',
   '/hod/period-attendance': 'Faculty Attendance Monitoring',
@@ -202,6 +212,7 @@ const NotificationBell = () => {
   const [items, setItems] = useState([]);
   const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
+  const knownIds = useRef(null);
   const navigate = useNavigate();
   const { role } = useAuth();
 
@@ -213,7 +224,26 @@ const NotificationBell = () => {
 
   const load = () => {
     notificationsApi.list().then((res) => {
-      setItems(res.data || []);
+      const nextItems = res.data || [];
+      if (knownIds.current && typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
+        nextItems
+          .filter((item) => !item.isRead && !knownIds.current.has(item.notificationId))
+          .slice(0, 3)
+          .forEach((item) => {
+            const popup = new window.Notification(item.title || 'ERP notification', {
+              body: item.message || '',
+              tag: item.notificationId,
+            });
+            popup.onclick = () => {
+              const target = notificationRoute(role, item);
+              window.focus();
+              if (target) navigate(target);
+              popup.close();
+            };
+          });
+      }
+      knownIds.current = new Set(nextItems.map((item) => item.notificationId));
+      setItems(nextItems);
       setUnread(res.unreadCount || 0);
     }).catch(() => {});
   };
@@ -329,10 +359,10 @@ export const AppLayout = () => {
           <div className="topbar-actions">
             <NotificationBell />
             <div className="user-chip">
-              <span className={`avatar sm ${role}`} aria-hidden="true">{initials(user?.name)}</span>
+              {user?.photoDataUrl ? <img className={`avatar sm ${role}`} src={user.photoDataUrl} alt="" style={{objectFit:'cover'}} /> : <span className={`avatar sm ${role}`} aria-hidden="true">{initials(user?.name)}</span>}
               <span className="user-chip-text">
                 <strong>{user?.name || 'Account'}</strong>
-                <span>{role}{departmentName ? ` · ${departmentName}` : ''}</span>
+                <span>{role}{departmentName ? ` - ${departmentName}` : ''}</span>
               </span>
             </div>
             <button type="button" className="icon-btn" onClick={handleLogout} aria-label="Log out" title="Log out">

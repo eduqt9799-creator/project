@@ -105,6 +105,15 @@ router.put(
       const value = Number(body[field]);
       if (!Number.isFinite(value) || value < min || value > max) errors[field] = message;
     });
+    if (body.notificationLeadTimes !== undefined && body.notificationLeadTimes !== '') {
+      const raw = Array.isArray(body.notificationLeadTimes)
+        ? body.notificationLeadTimes
+        : String(body.notificationLeadTimes).split(',');
+      const values = raw.map((item) => Number(String(item).trim()));
+      if (!values.length || values.some((value) => !Number.isFinite(value) || value < 0 || value > 180) || values.length > 6) {
+        errors.notificationLeadTimes = 'Use up to 6 comma-separated minute values between 0 and 180.';
+      }
+    }
     if (Object.keys(errors).length) throw badRequest('Please correct the highlighted fields.', errors);
     const departmentId = req.user.role === 'admin' ? body.departmentId || req.query.departmentId : req.user.departmentId;
     const saved = await service.saveSettings({ ...body, departmentId }, req.user, actorOf(req));
@@ -116,9 +125,21 @@ router.get(
   '/export',
   requireRole('hod', 'admin'),
   asyncHandler(async (req, res) => {
+    const format = String(req.query.format || 'csv').toLowerCase();
+    if (!['csv', 'pdf', 'docx', 'xlsx'].includes(format)) throw badRequest('Unsupported format. Use pdf, xlsx, docx, or csv.');
     const rows = await service.exportStudentRows(req.user, req.query);
-    const csv = toCsv(EXPORT_COLUMNS, rows);
     const suffix = [req.query.from || req.query.startDate || 'all', req.query.to || req.query.endDate || 'all'].join('-to-');
+    const filters = { from: req.query.from || req.query.startDate || '', to: req.query.to || req.query.endDate || '', faculty: req.query.faculty || '', status: req.query.status || '', subject: req.query.subject || '' };
+    if (format === 'pdf' || format === 'docx' || format === 'xlsx') {
+      const { reportPdf, reportDocx, reportXlsx } = require('../services/letterDocuments');
+      const title = 'Faculty Period Attendance Report';
+      const buffer = format === 'pdf' ? reportPdf({ title, columns: EXPORT_COLUMNS, rows, filters }) : format === 'xlsx' ? reportXlsx({ title, columns: EXPORT_COLUMNS, rows, filters }) : reportDocx({ title, columns: EXPORT_COLUMNS, rows, filters });
+      const type = format === 'pdf' ? 'application/pdf' : format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      res.setHeader('Content-Type', type);
+      res.setHeader('Content-Disposition', `attachment; filename="faculty-period-attendance-${suffix}.${format}"`);
+      return res.send(buffer);
+    }
+    const csv = toCsv(EXPORT_COLUMNS, rows);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="faculty-period-attendance-${suffix}.csv"`);
     return res.send(csv);
@@ -131,6 +152,21 @@ router.get(
   asyncHandler(async (req, res) => {
     const data = await service.missedFor(req.user, req.query);
     return res.json({ success: true, message: 'Operation successful', data: data.rows, pagination: data.pagination, settings: data.settings, summary: data.summary });
+  })
+);
+
+router.get(
+  '/notification-monitoring',
+  requireRole('hod', 'admin'),
+  asyncHandler(async (req, res) => {
+    const data = await service.notificationMonitoring(req.user, req.query);
+    return res.json({
+      success: true,
+      message: 'Operation successful',
+      data: data.rows,
+      pagination: data.pagination,
+      summary: data.summary,
+    });
   })
 );
 

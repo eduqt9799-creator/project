@@ -69,8 +69,12 @@ immediately.
 | Exams | own semester | read | manage dept | manage all |
 | Attendance marking | – | allocated subject, until 17:00 IST the next day | dept, with override | all, with override |
 | Attendance correction / deletion (reason required) | – | – | own dept | any |
+| Period attendance register | - | own or allocated periods | own dept | any dept |
+| Period correction request / decision | - | request own periods | approve/reject own dept | any dept |
+| Automatic period notifications | - | receive own reminders | configure + monitor own dept | configure + monitor any dept |
 | Announcements | read | manage | manage dept | manage all |
 | Send notifications | – | – | own dept recipients | anyone |
+| Letter requests | submit / own history / download | first-level approve-reject (assigned) | final approve-reject (dept) | monitor + export (all) |
 | Users / login accounts | – | – | – | manage |
 | Global search | – | – | – | Y |
 | Audit log | – | – | – | read |
@@ -86,6 +90,24 @@ immediately.
 - After the deadline, HOD/Admin reopen with `overrideCutoff: true` plus a
   reason of at least 3 characters. The reopen is written to `AuditLog` as
   `reopen_update` with the performer, role, timestamp and reason.
+
+## Period attendance and automatic reminders
+
+- Faculty may submit only their own or allocated periods and only while the
+  generated period is `OPEN`; late submission becomes a correction request.
+- HOD/admin may add, edit, cancel or delete periods in their department, decide
+  correction requests, and run reconciliation.
+- The server scheduler generates period records and `PERIOD_REMINDER_<minutes>`
+  notifications; no browser tab needs to be open. Reminder stages default to
+  `15,5,0` and are deduplicated per period and stage.
+- In-app notifications deep-link to
+  `/faculty/period-attendance?recordId=<recordId>`. Browsers show a native
+  notification only after the user grants permission; the in-app bell remains
+  the authoritative record.
+- HOD/admin can monitor delivery, read status and attendance status through
+  `GET /faculty-period-attendance/notification-monitoring`; faculty receive 403.
+- Disabling `notificationsEnabled` suppresses class reminders only. Missed,
+  deadline-approaching and correction notifications still run.
 
 ## Account lifecycle
 

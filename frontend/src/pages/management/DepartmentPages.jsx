@@ -287,208 +287,85 @@ const AdminDepartmentFilter = ({ value, onChange }) => {
  * filters and a preview. The download itself goes through `reportsApi.download`,
  * which fetches a CSV blob so the browser saves it (UTF-8 BOM, so Excel opens it).
  */
+const REPORT_FILTERS_DEFAULT = { search:'', recordId:'', studentName:'', registerNumber:'', facultyName:'', subjectName:'', subjectCode:'', semester:'', section:'', departmentId:'', status:'', from:'', to:'', startTime:'', endTime:'', sort:'desc' };
+
 export const ReportsPage = () => {
   const toast = useToast();
   const { isAdmin } = useAuth();
   const [catalogue, setCatalogue] = useState([]);
   const [report, setReport] = useState('');
-  const [filters, setFilters] = useState({ semester: '', subjectCode: '', status: '', from: '', to: '', departmentId: '', search: '' });
-  const [preview, setPreview] = useState({ loading: false, error: '', rows: [], columns: [], total: 0 });
-  const [downloading, setDownloading] = useState(false);
+  const [filters, setFilters] = useState(REPORT_FILTERS_DEFAULT);
+  const [preview, setPreview] = useState({ loading: false, error: '', rows: [], columns: [], total: 0, page: 1, pages: 1, limit: 25, idField: 'id' });
+  const [page, setPage] = useState(1);
+  const [downloading, setDownloading] = useState('');
+  const [selected, setSelected] = useState(null);
   const requestId = useRef(0);
 
-  useEffect(() => {
-    let cancelled = false;
-    reportsApi
-      .catalogue()
-      .then((res) => {
-        if (cancelled) return;
-        const list = res.data || [];
-        setCatalogue(list);
-        if (list.length) setReport((current) => current || list[0].key);
-      })
-      .catch((error) => { if (!cancelled) toast.error('Could not load reports', error.message); });
-    return () => { cancelled = true; };
-  }, [toast]);
-
+  useEffect(() => { let cancelled = false; reportsApi.catalogue().then((res) => { if (cancelled) return; const list = res.data || []; setCatalogue(list); if (list.length) setReport((c) => c || list[0].key); }).catch((error) => { if (!cancelled) toast.error('Could not load reports', error.message); }); return () => { cancelled = true; }; }, [toast]);
   const definition = useMemo(() => catalogue.find((c) => c.key === report) || null, [catalogue, report]);
-
-  const activeParams = useMemo(() => {
-    const out = {};
-    Object.entries(filters).forEach(([key, value]) => { if (value && value !== 'all') out[key] = value; });
-    if (!isAdmin) delete out.departmentId;
-    return out;
-  }, [filters, isAdmin]);
-
+  const activeParams = useMemo(() => { const out = {}; Object.entries(filters).forEach(([k, v]) => { if (v && v !== 'all') out[k] = v; }); if (!isAdmin) delete out.departmentId; return out; }, [filters, isAdmin]);
+  useEffect(() => { setPage(1); }, [report, JSON.stringify(activeParams)]);
   useEffect(() => {
     if (!report) return undefined;
     setPreview((p) => ({ ...p, loading: true, error: '' }));
     const ticket = ++requestId.current;
-    reportsApi
-      .preview(report, { ...activeParams, limit: 50 })
-      .then((res) => {
-        if (ticket !== requestId.current) return;
-        setPreview({ loading: false, error: '', rows: res.data || [], columns: res.raw?.columns || [], total: res.raw?.total || 0 });
-      })
-      .catch((error) => {
-        if (ticket !== requestId.current) return;
-        setPreview({ loading: false, error: error.message, rows: [], columns: [], total: 0 });
-      });
+    reportsApi.preview(report, { ...activeParams, page, limit: 25 })
+      .then((res) => { if (ticket !== requestId.current) return; setPreview({ loading: false, error: '', rows: res.data || [], columns: res.raw?.columns || [], total: res.raw?.total || 0, page: res.raw?.page || page, pages: res.raw?.pages || 1, limit: res.raw?.limit || 25, idField: res.raw?.idField || 'id' }); })
+      .catch((error) => { if (ticket !== requestId.current) return; setPreview({ loading: false, error: error.message, rows: [], columns: [], total: 0, page: 1, pages: 1, limit: 25, idField: 'id' }); });
     return undefined;
-  }, [report, activeParams]);
+  }, [report, activeParams, page]);
 
-  const download = async () => {
+  const download = async (format) => {
     if (!report) return;
-    setDownloading(true);
-    try {
-      const { fileName } = await reportsApi.download(report, activeParams);
-      toast.success('Download started', `${fileName} — ${preview.total} row(s) exported.`);
-    } catch (error) {
-      toast.error('Download failed', error.message);
-    } finally {
-      setDownloading(false);
-    }
+    setDownloading(format);
+    try { const { fileName } = await reportsApi.download(report, activeParams, format); toast.success('Download started', `${fileName} - ${preview.total} matching record(s) exported.`); }
+    catch (error) { toast.error('Download failed', error.message); }
+    finally { setDownloading(''); }
   };
-
-  const columns = (preview.columns.length ? preview.columns : definition?.columns || []).map((key) => ({
-    key,
-    header: reportColumnLabel(key),
-    render: (row) => {
-      const value = row[key];
-      if (value === undefined || value === null || value === '') return <span className="muted">—</span>;
-      if (key === 'fileUrl') {
-        return <a className="btn btn-ghost btn-sm" href={String(value)} target="_blank" rel="noreferrer">Open</a>;
-      }
-      return String(value);
-    },
-  }));
+  const columns = (preview.columns.length ? preview.columns : definition?.columns || []).map((key) => ({ key, header: reportColumnLabel(key), render: (row) => { const value = row[key]; if (value === undefined || value === null || value === '') return <span className="muted">-</span>; if (key === 'fileUrl') return <a className="btn btn-ghost btn-sm" href={String(value)} target="_blank" rel="noreferrer">Open</a>; return String(value); } }));
 
   return (
     <>
-      <PageHeader
-        title="Department Reports"
-        subtitle="Filter, preview and export your department's data as an Excel-compatible CSV."
-        actions={(
-          <button type="button" className="btn btn-primary" onClick={download} disabled={downloading || !report || preview.total === 0}>
-            {downloading ? <span className="spinner" /> : <IconDownload size={16} />} Download CSV
-          </button>
-        )}
-      />
-
-      <Alert tone="info">
-        Reports are generated from your own department only. A student, faculty or HOD account can never
-        download another department's rows, and every download is recorded in the audit log.
-      </Alert>
-
+      <PageHeader title="Download Reports & History" subtitle="Search, filter, preview, and download current and historical ERP records (IST)." actions={(<div className="row">
+        <button type="button" className="btn btn-primary" onClick={() => download('pdf')} disabled={!!downloading || !report || preview.total === 0}>{downloading === 'pdf' ? <span className="spinner" /> : <IconDownload size={16} />} PDF</button>
+        <button type="button" className="btn btn-secondary" onClick={() => download('xlsx')} disabled={!!downloading || !report || preview.total === 0}>{downloading === 'xlsx' ? <span className="spinner" /> : <IconDownload size={16} />} Excel</button>
+        <button type="button" className="btn btn-secondary" onClick={() => download('csv')} disabled={!!downloading || !report || preview.total === 0}>{downloading === 'csv' ? <span className="spinner" /> : <IconDownload size={16} />} CSV</button>
+      </div>)} />
+      <Alert tone="info">Server-side, role-scoped report history. Downloads include all matching records (not just the current page) and are audit logged.</Alert>
       <div className="grid grid-2 mt-3">
-        <Card>
-          <CardHeader title="Choose a report" subtitle="Each report exports the columns shown in the preview." />
-          <CardBody>
-            {catalogue.length === 0 ? (
-              <LoadingState label="Loading available reports..." />
-            ) : (
-              <div className="report-list">
-                {catalogue.map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    className={`report-option ${item.key === report ? 'active' : ''}`}
-                    onClick={() => setReport(item.key)}
-                    aria-pressed={item.key === report}
-                  >
-                    <span className="strong">{item.label}</span>
-                    <span className="muted">{item.columns.length} columns{item.dateRange ? ' · date range available' : ''}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </CardBody>
-        </Card>
-
-        <Card>
-          <CardHeader title="Filters" subtitle="Applied to the preview and the download." />
-          <CardBody>
-            <div className="form-grid">
-              <SelectInput
-                label="Semester"
-                value={filters.semester}
-                onChange={(e) => setFilters((f) => ({ ...f, semester: e.target.value }))}
-                placeholder="All semesters"
-                options={SEMESTERS}
-              />
-              <TextInput
-                label="Subject code"
-                value={filters.subjectCode}
-                onChange={(e) => setFilters((f) => ({ ...f, subjectCode: e.target.value }))}
-                placeholder="e.g. CS3A"
-              />
-              <SelectInput
-                label="Status"
-                value={filters.status}
-                onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}
-                placeholder="All"
-                options={[{ value: 'active', label: 'Active' }, { value: 'inactive', label: 'Inactive' }]}
-              />
-              {definition?.dateRange ? (
-                <>
-                  <TextInput
-                    label="From date"
-                    type="date"
-                    value={filters.from}
-                    onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value }))}
-                  />
-                  <TextInput
-                    label="To date"
-                    type="date"
-                    value={filters.to}
-                    onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value }))}
-                  />
-                </>
-              ) : null}
-              {isAdmin ? (
-                <AdminDepartmentFilter
-                  value={filters.departmentId}
-                  onChange={(v) => setFilters((f) => ({ ...f, departmentId: v }))}
-                />
-              ) : null}
-              <TextInput
-                label="Search"
-                value={filters.search}
-                onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
-                placeholder="Filter rows"
-                className="span-2"
-              />
-            </div>
-            <button
-              type="button"
-              className="btn btn-secondary btn-block mt-2"
-              onClick={() => setFilters({ semester: '', subjectCode: '', status: '', from: '', to: '', departmentId: '', search: '' })}
-            >
-              Clear filters
-            </button>
-          </CardBody>
-        </Card>
+        <Card><CardHeader title="Report categories" subtitle="Select a category." /><CardBody>
+          {catalogue.length === 0 ? <LoadingState label="Loading available reports..." /> : <div className="report-list">{catalogue.map((item) => (<button key={item.key} type="button" className={`report-option ${item.key === report ? 'active' : ''}`} onClick={() => setReport(item.key)} aria-pressed={item.key === report}><span className="strong">{item.label}</span><span className="muted">{item.columns.length} fields • date/time filters</span></button>))}</div>}
+        </CardBody></Card>
+        <Card><CardHeader title="Filters" subtitle="Uses actual record timestamps (IST)." /><CardBody>
+          <div className="form-grid">
+            <TextInput label="Start date" type="date" value={filters.from} onChange={(e) => setFilters((f) => ({ ...f, from: e.target.value }))} />
+            <TextInput label="End date" type="date" value={filters.to} onChange={(e) => setFilters((f) => ({ ...f, to: e.target.value }))} />
+            <TextInput label="Start time" type="time" value={filters.startTime} onChange={(e) => setFilters((f) => ({ ...f, startTime: e.target.value }))} />
+            <TextInput label="End time" type="time" value={filters.endTime} onChange={(e) => setFilters((f) => ({ ...f, endTime: e.target.value }))} />
+            <TextInput label="Record ID" value={filters.recordId} onChange={(e) => setFilters((f) => ({ ...f, recordId: e.target.value }))} />
+            <TextInput label="Student name" value={filters.studentName} onChange={(e) => setFilters((f) => ({ ...f, studentName: e.target.value }))} />
+            <TextInput label="Register number" value={filters.registerNumber} onChange={(e) => setFilters((f) => ({ ...f, registerNumber: e.target.value }))} />
+            <TextInput label="Faculty name" value={filters.facultyName} onChange={(e) => setFilters((f) => ({ ...f, facultyName: e.target.value }))} />
+            <TextInput label="Subject name" value={filters.subjectName} onChange={(e) => setFilters((f) => ({ ...f, subjectName: e.target.value }))} />
+            <TextInput label="Subject code" value={filters.subjectCode} onChange={(e) => setFilters((f) => ({ ...f, subjectCode: e.target.value }))} />
+            <SelectInput label="Semester" value={filters.semester} onChange={(e) => setFilters((f) => ({ ...f, semester: e.target.value }))} placeholder="All semesters" options={SEMESTERS} />
+            <TextInput label="Section" value={filters.section} onChange={(e) => setFilters((f) => ({ ...f, section: e.target.value }))} />
+            {isAdmin ? <AdminDepartmentFilter value={filters.departmentId} onChange={(v) => setFilters((f) => ({ ...f, departmentId: v }))} /> : null}
+            <SelectInput label="Status" value={filters.status} onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))} placeholder="All statuses" options={[{value:'active',label:'Active'},{value:'inactive',label:'Inactive'},{value:'pending',label:'Pending'},{value:'approved',label:'Approved'},{value:'rejected',label:'Rejected'},{value:'submitted',label:'Submitted'}]} />
+            <SelectInput label="Sort" value={filters.sort} onChange={(e) => setFilters((f) => ({ ...f, sort: e.target.value }))} options={[{value:'desc',label:'Newest first'},{value:'asc',label:'Oldest first'}]} />
+            <TextInput label="Search" value={filters.search} onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))} placeholder="Any matching detail" className="span-2" />
+          </div>
+          <button type="button" className="btn btn-secondary btn-block mt-2" onClick={() => { setFilters(REPORT_FILTERS_DEFAULT); setPage(1); }}>Clear filters</button>
+        </CardBody></Card>
       </div>
-
-      <Card className="mt-3">
-        <CardHeader
-          title={definition ? `${definition.label} preview` : 'Preview'}
-          subtitle={preview.total > preview.rows.length ? `Showing ${preview.rows.length} of ${preview.total} rows. The download contains all ${preview.total}.` : ''}
-          actions={preview.total ? <Badge tone="info">{preview.total} row{preview.total === 1 ? '' : 's'}</Badge> : null}
-        />
-        <CardBody tight>
-          {preview.loading ? <LoadingState label="Building preview..." />
-            : preview.error ? <ErrorState message={preview.error} />
-            : preview.rows.length === 0 ? (
-              <EmptyState
-                title="No rows match these filters."
-                description="Widen or clear the filters to see data."
-              />
-            ) : (
-              <DataTable rows={preview.rows} keyField={columns[0]?.key} columns={columns} />
-            )}
-        </CardBody>
-      </Card>
+      <div className="mt-3"><Card>
+        <CardHeader title={definition ? `${definition.label}` : 'Preview'} subtitle={preview.total ? `${preview.total} matching record(s). Page ${preview.page} of ${preview.pages}.` : 'No records loaded yet.'} />
+        <CardBody tight>{preview.loading ? <LoadingState label="Loading preview..." /> : preview.error ? <ErrorState message={preview.error} /> : (<>
+          <DataTable columns={[{ key:'_sn', header:'S.No', render:(_r, idx)=> ((preview.page-1)*preview.limit)+idx+1 }, { key:'_id', header:'Record ID', render:(row)=> String(row[preview.idField] || row._id || '-') }, ...columns.slice(0,5), { key:'_status', header:'Status', render:(row)=> <StatusBadge status={row.accountStatus || row.allocationStatus || row.assignmentStatus || row.publicationStatus || row.requestStatus || row.hodFinalApprovalStatus || row.status || 'active'} /> }, { key:'_view', header:'View', render:(row)=> <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelected(row)}>View</button> }]} rows={preview.rows} emptyTitle="No records match these filters." emptyDescription="Adjust or clear filters to see historical records." />
+          <div className="row mt-2" style={{justifyContent:'space-between', alignItems:'center'}}><span className="muted">Total matching records: {preview.total}</span><div className="row"><button type="button" className="btn btn-secondary btn-sm" disabled={preview.page <= 1} onClick={() => setPage((p)=>Math.max(1,p-1))}>Previous</button><span className="muted">Page {preview.page} / {preview.pages}</span><button type="button" className="btn btn-secondary btn-sm" disabled={preview.page >= preview.pages} onClick={() => setPage((p)=>Math.min(preview.pages,p+1))}>Next</button></div></div>
+        </>)}</CardBody>
+      </Card></div>
+      <Modal open={!!selected} title="Record details" onClose={() => setSelected(null)}>{selected ? (<div className="detail-grid">{Object.entries(selected).filter(([k]) => !k.startsWith('_')).map(([k,v]) => (<div className="detail-row" key={k}><span className="muted">{reportColumnLabel(k)}</span><strong>{v === undefined || v === null || v === '' ? '-' : String(v)}</strong></div>))}</div>) : null}</Modal>
     </>
   );
 };

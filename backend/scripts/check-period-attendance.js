@@ -703,6 +703,83 @@ const run = async () => {
   assert.ok((await service.exportRows(facultyUser('UH'), {}))[0].attendanceDate);
   pass('HOD/admin monitoring sees department rows while faculty is scoped to owned or allocated periods');
 
+  setNow('2026-12-21T09:47:00+05:30');
+  await service.todayFor(facultyUser('U1'), actor);
+  const stage15 = await service.reconcile({ notify: true, lookbackDays: 1 });
+  assert.ok(stage15.notifications >= 1);
+  const stage15Rows = db.notifications.filter(
+    (row) => row.eventType === 'PERIOD_REMINDER_15' && row.notificationDate === '2026-12-21'
+  );
+  assert.strictEqual(stage15Rows.length, 1);
+  assert.strictEqual(stage15Rows[0].userId, 'U1');
+  assert.strictEqual(stage15Rows[0].facultyId, 'F1');
+  assert.strictEqual(stage15Rows[0].subjectCode, 'CS301');
+  assert.strictEqual(stage15Rows[0].periodNumber, 1);
+  assert.strictEqual(stage15Rows[0].semester, 3);
+  assert.strictEqual(stage15Rows[0].section, 'A');
+  assert.strictEqual(stage15Rows[0].classroom, 'R1');
+  assert.strictEqual(stage15Rows[0].notificationStage, '15');
+  assert.strictEqual(stage15Rows[0].minutesBefore, 15);
+  assert.strictEqual(stage15Rows[0].deliveryStatus, 'IN_APP');
+  assert.match(stage15Rows[0].link, /faculty\/period-attendance/);
+  const duplicateStage = await service.reconcile({ notify: true, lookbackDays: 1 });
+  assert.strictEqual(duplicateStage.notifications, 0);
+  pass('15-minute reminder is sent once with full class metadata and deduplicated');
+
+  setNow('2026-12-21T09:56:00+05:30');
+  await service.reconcile({ notify: true, lookbackDays: 1 });
+  assert.strictEqual(
+    db.notifications.filter((row) => row.eventType === 'PERIOD_REMINDER_5' && row.notificationDate === '2026-12-21').length,
+    1
+  );
+  setNow('2026-12-21T10:00:00+05:30');
+  await service.reconcile({ notify: true, lookbackDays: 1 });
+  assert.strictEqual(
+    db.notifications.filter((row) => row.eventType === 'PERIOD_REMINDER_0' && row.notificationDate === '2026-12-21').length,
+    1
+  );
+  assert.strictEqual(
+    db.notifications.filter((row) => row.notificationDate === '2026-12-21' && String(row.eventType).startsWith('PERIOD_REMINDER_')).length,
+    3
+  );
+  pass('5-minute and class-start reminders are each delivered once');
+
+  const monitored = await service.notificationMonitoring(facultyUser('UH'), {
+    from: '2026-12-21',
+    to: '2026-12-21',
+    limit: 100,
+  });
+  assert.strictEqual(monitored.summary.total, 3);
+  assert.strictEqual(monitored.summary.unread, 3);
+  assert.strictEqual(monitored.rows[0].attendanceStatus, 'OPEN');
+  assert.ok(monitored.rows.every((row) => row.departmentId === 'CS01'));
+  await expectApiError(
+    service.notificationMonitoring(facultyUser('U3'), {}),
+    403,
+    'faculty notification monitoring'
+  );
+  pass('HOD/admin notification monitoring is department-scoped and rejects faculty');
+
+  setNow('2026-12-28T09:55:00+05:30');
+  db.settings = [{
+    settingsId: 'SET-TEST',
+    departmentId: 'CS01',
+    departmentCode: 'CS01',
+    departmentName: 'Computer Science',
+    notificationLeadTimes: '15,5,0',
+    notificationsEnabled: 'FALSE',
+    reminderMinutes: 10,
+  }];
+  const beforeDisabled = db.notifications.length;
+  await service.reconcile({ notify: true, lookbackDays: 1 });
+  assert.strictEqual(
+    db.notifications.filter((row) => row.notificationDate === '2026-12-28' && String(row.eventType).startsWith('PERIOD_REMINDER_')).length,
+    0
+  );
+  assert.ok(db.notifications.length >= beforeDisabled);
+  db.settings = [];
+  pass('disabling automatic notifications suppresses class reminders');
+
   const express = require('express');
   const router = require('../src/routes/facultyPeriodAttendance');
   const { errorHandler } = require('../src/middleware/error');

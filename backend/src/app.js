@@ -25,6 +25,7 @@ const staffPeriodAlterationRoutes = require('./routes/staffPeriodAlterations');
 const examRoutes = require('./routes/exams');
 const announcementRoutes = require('./routes/announcements');
 const notificationRoutes = require('./routes/notifications');
+const letterRoutes = require('./routes/letters');
 const userRoutes = require('./routes/users');
 
 const app = express();
@@ -69,6 +70,7 @@ app.use('/api/staff-period-alterations', staffPeriodAlterationRoutes);
 app.use('/api/exams', examRoutes);
 app.use('/api/announcements', announcementRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/letters', letterRoutes);
 app.use('/api/users', userRoutes);
 
 app.use(notFoundHandler);

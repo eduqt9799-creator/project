@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { attendanceApi, facultyApi, periodAttendanceApi } from '../../services/api';
 import {
   Alert, Badge, Card, CardBody, CardHeader, DataTable, EmptyState, ErrorState, Grid,
@@ -257,7 +258,7 @@ const RosterModal = ({ open, mode, record, onClose, onDone }) => {
 
 const SettingsModal = ({ open, settings, onClose, onSaved }) => {
   const toast = useToast();
-  const [form, setForm] = useState({ submissionWindowMinutes: 0, graceMinutes: 0, reminderMinutes: 10, lookbackDays: 14 });
+  const [form, setForm] = useState({ submissionWindowMinutes: 0, graceMinutes: 0, reminderMinutes: 10, lookbackDays: 14, notificationLeadTimes: '15,5,0', notificationsEnabled: 'true' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -269,6 +270,8 @@ const SettingsModal = ({ open, settings, onClose, onSaved }) => {
       graceMinutes: Number(settings?.graceMinutes || 0),
       reminderMinutes: Number(settings?.reminderMinutes || 10),
       lookbackDays: Number(settings?.lookbackDays || 14),
+      notificationLeadTimes: (settings?.notificationLeadTimes || [15, 5, 0]).join(','),
+      notificationsEnabled: settings?.notificationsEnabled === false ? 'false' : 'true',
     });
   }, [open, settings]);
 
@@ -282,8 +285,13 @@ const SettingsModal = ({ open, settings, onClose, onSaved }) => {
         graceMinutes: Number(form.graceMinutes),
         reminderMinutes: Number(form.reminderMinutes),
         lookbackDays: Number(form.lookbackDays),
+        notificationLeadTimes: String(form.notificationLeadTimes)
+          .split(',')
+          .map((item) => Number(String(item).trim()))
+          .filter((item) => Number.isFinite(item)),
+        notificationsEnabled: form.notificationsEnabled === 'true',
       });
-      toast.success('Deadline settings saved', 'New periods will use the updated deadline rules.');
+      toast.success('Deadline and reminder settings saved', 'New periods will use the updated rules.');
       onSaved();
       onClose();
     } catch (err) {
@@ -325,7 +333,20 @@ const SettingsModal = ({ open, settings, onClose, onSaved }) => {
           label="Reminder lead time (minutes)"
           type="number" min="1" max="180" value={form.reminderMinutes}
           onChange={(event) => setForm((current) => ({ ...current, reminderMinutes: event.target.value }))}
-          hint="When class-start and deadline reminders are sent."
+          hint="When the deadline reminder is sent."
+        />
+        <TextInput
+          label="Class reminder stages (minutes before start)"
+          value={form.notificationLeadTimes}
+          onChange={(event) => setForm((current) => ({ ...current, notificationLeadTimes: event.target.value }))}
+          hint="Comma-separated, e.g. 15,5,0. Use 0 for the class-start reminder."
+        />
+        <SelectInput
+          label="Automatic period notifications"
+          value={form.notificationsEnabled}
+          onChange={(event) => setForm((current) => ({ ...current, notificationsEnabled: event.target.value }))}
+          options={[{ value: 'true', label: 'Enabled' }, { value: 'false', label: 'Disabled' }]}
+          hint="Runs on the server even when no browser is open."
         />
         <TextInput
           label="Reconciliation lookback (days)"
@@ -337,7 +358,7 @@ const SettingsModal = ({ open, settings, onClose, onSaved }) => {
       <div className="mt-2">
         <Alert tone="info" title="Effective deadline">
           A period closes {Number(form.submissionWindowMinutes) + Number(form.graceMinutes)} minute(s) after its scheduled end time.
-          Reminders are sent {form.reminderMinutes} minute(s) before class start and before the deadline.
+          Class notifications are sent {form.notificationLeadTimes || '15,5,0'} minute(s) before class start; the deadline reminder is sent {form.reminderMinutes} minute(s) before the deadline.
         </Alert>
       </div>
     </Modal>
@@ -602,6 +623,8 @@ const ActionButton = ({ record, onMark, onCorrect }) => {
 };
 
 export const StaffPeriodAttendancePage = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const deepOpened = useRef('');
   const [todayData, setTodayData] = useState(null);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -631,6 +654,19 @@ export const StaffPeriodAttendancePage = () => {
   const settings = todayData?.settings;
   const rows = todayData?.rows || [];
   const summary = todayData?.summary || {};
+  const deepRecordId = searchParams.get('recordId');
+
+  useEffect(() => {
+    if (!deepRecordId || loading || deepOpened.current === deepRecordId) return;
+    const record = [...rows, ...history].find((item) => String(item.recordId) === String(deepRecordId));
+    if (!record) return;
+    deepOpened.current = deepRecordId;
+    setModal({ mode: record.submissionStatus === 'MISSED' ? 'correction' : 'submit', record });
+    const next = new URLSearchParams(searchParams);
+    next.delete('recordId');
+    setSearchParams(next, { replace: true });
+  }, [deepRecordId, history, loading, rows, searchParams, setSearchParams]);
+
   const openModal = (mode, record) => setModal({ mode, record });
   const closeModal = () => setModal(null);
 
@@ -768,6 +804,8 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
     periodNumber: '',
     day: '',
     facultyId: '',
+    notificationStatus: '',
+    notificationStage: '',
     search: '',
     page: 1,
     limit: 25,
@@ -775,6 +813,10 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
   const [rows, setRows] = useState([]);
   const [pagination, setPagination] = useState(null);
   const [summary, setSummary] = useState({});
+  const [notificationRows, setNotificationRows] = useState([]);
+  const [notificationPagination, setNotificationPagination] = useState(null);
+  const [notificationSummary, setNotificationSummary] = useState({});
+  const [notificationPage, setNotificationPage] = useState(1);
   const [settings, setSettings] = useState(null);
   const [facultyOptions, setFacultyOptions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -784,23 +826,32 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
   const [detailRecord, setDetailRecord] = useState(null);
   const [working, setWorking] = useState(false);
 
-  const updateFilter = (patch) => setFilters((current) => ({ ...current, ...patch, page: 1 }));
+  const updateFilter = (patch) => {
+    setNotificationPage(1);
+    setFilters((current) => ({ ...current, ...patch, page: 1 }));
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const res = await periodAttendanceApi.list(filters);
+      const [res, notificationRes] = await Promise.all([
+        periodAttendanceApi.list(filters),
+        periodAttendanceApi.notifications({ ...filters, page: notificationPage }),
+      ]);
       setRows(res.data || []);
       setPagination(res.pagination);
       setSettings(res.raw?.settings || null);
       setSummary(res.raw?.summary || {});
+      setNotificationRows(notificationRes.data || []);
+      setNotificationPagination(notificationRes.pagination || null);
+      setNotificationSummary(notificationRes.raw?.summary || notificationRes.summary || {});
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [filters]);
+  }, [filters, notificationPage]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -812,9 +863,9 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
     return () => { cancelled = true; };
   }, []);
 
-  const exportCsv = async () => {
+  const exportReport = async (format) => {
     try {
-      const { fileName } = await periodAttendanceApi.exportCsv(filters);
+      const { fileName } = await periodAttendanceApi.exportCsv(filters, format);
       toast.success('Export ready', `${fileName} was downloaded.`);
     } catch (err) {
       toast.error('Export failed', err.message);
@@ -844,9 +895,9 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
       <button type="button" className="btn btn-secondary" onClick={load} disabled={loading}>
         <IconRefresh size={16} />Refresh
       </button>
-      <button type="button" className="btn btn-secondary" onClick={exportCsv}>
-        <IconDownload size={16} />Export CSV
-      </button>
+      <button type="button" className="btn btn-secondary" onClick={() => exportReport('pdf')}><IconDownload size={16} />PDF</button>
+      <button type="button" className="btn btn-secondary" onClick={() => exportReport('xlsx')}><IconDownload size={16} />Excel</button>
+      <button type="button" className="btn btn-secondary" onClick={() => exportReport('csv')}><IconDownload size={16} />CSV</button>
       {canConfigure ? (
         <button type="button" className="btn btn-secondary" onClick={() => setSettingsOpen(true)}>
           <IconSettings size={16} />Deadline settings
@@ -873,7 +924,7 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
       </Grid>
 
       <Card className="mt-2">
-        <CardHeader title="Filters" subtitle="All filters run on the server and stay inside your department." actions={<button type="button" className="btn btn-ghost btn-sm" onClick={() => setFilters({ from: daysAgo(14), to: today(), status: '', semester: '', section: '', subjectCode: '', subjectName: '', periodNumber: '', day: '', facultyId: '', search: '', page: 1, limit: 25 })}>Reset</button>} />
+        <CardHeader title="Filters" subtitle="All filters run on the server and stay inside your department." actions={<button type="button" className="btn btn-ghost btn-sm" onClick={() => { setNotificationPage(1); setFilters({ from: daysAgo(14), to: today(), status: '', semester: '', section: '', subjectCode: '', subjectName: '', periodNumber: '', day: '', facultyId: '', notificationStatus: '', notificationStage: '', search: '', page: 1, limit: 25 }); }}>Reset</button>} />
         <CardBody>
           <div className="form-grid">
             <TextInput label="From" type="date" value={filters.from} onChange={(event) => updateFilter({ from: event.target.value })} />
@@ -885,6 +936,10 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
             <SelectInput label="Section" value={filters.section} onChange={(event) => updateFilter({ section: event.target.value })} placeholder="All sections" options={SECTIONS} />
             <SelectInput label="Day" value={filters.day} onChange={(event) => updateFilter({ day: event.target.value })} placeholder="All days" options={DAYS.map((day) => ({ value: day, label: day }))} />
             <SelectInput label="Period number" value={filters.periodNumber} onChange={(event) => updateFilter({ periodNumber: event.target.value })} placeholder="All periods" options={[1, 2, 3, 4, 5, 6, 7, 8].map((period) => ({ value: String(period), label: `Period ${period}` }))} />
+            <SelectInput label="Notification" value={filters.notificationStatus} onChange={(event) => updateFilter({ notificationStatus: event.target.value })} placeholder="All notifications"
+              options={[{ value: 'unread', label: 'Unread' }, { value: 'read', label: 'Read' }]} />
+            <SelectInput label="Reminder stage" value={filters.notificationStage} onChange={(event) => updateFilter({ notificationStage: event.target.value })} placeholder="All stages"
+              options={(settings?.notificationLeadTimes || [15, 5, 0]).map((stage) => ({ value: String(stage), label: stage === 0 ? 'Class start' : `${stage} min before` }))} />
             <TextInput label="Subject code" value={filters.subjectCode} onChange={(event) => updateFilter({ subjectCode: event.target.value })} placeholder="e.g. CS301" />
             <TextInput label="Subject name" value={filters.subjectName} onChange={(event) => updateFilter({ subjectName: event.target.value })} placeholder="e.g. Data Structures" />
             <div className="span-2">
@@ -893,9 +948,11 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
           </div>
           {settings ? (
             <div className="mt-2">
-              <Alert tone="info" title="Deadline policy">
+              <Alert tone="info" title="Notification and deadline policy">
                 Window: {settings.submissionWindowMinutes} min + {settings.graceMinutes} min grace after each period.
-                Reminder lead time: {settings.reminderMinutes} min. Automatic reconciliation covers {settings.lookbackDays} day(s).
+                Class reminders: {(settings.notificationLeadTimes || [15, 5, 0]).join(', ')} min before start
+                ({settings.notificationsEnabled === false ? 'disabled' : 'enabled'}). Deadline reminder: {settings.reminderMinutes} min.
+                Automatic reconciliation covers {settings.lookbackDays} day(s).
               </Alert>
             </div>
           ) : null}
@@ -903,6 +960,55 @@ const MonitoringView = ({ title, subtitle, canConfigure, canReconcile }) => {
       </Card>
 
       {error ? <div className="mt-2"><ErrorState title="Could not load faculty attendance" message={error} onRetry={load} /></div> : null}
+
+      <div className="mt-2">
+        <Card>
+          <CardHeader
+            title="Automatic period notifications"
+            subtitle="Delivery history for scheduled 15/5/0-minute reminders and missed-deadline alerts."
+            actions={<Badge tone="info">{notificationSummary.reminders || 0} reminder(s)</Badge>}
+          />
+          <CardBody tight>
+            <DataTable
+              columns={[
+                { key: 'date', header: 'Date', render: (row) => dateText(row.notificationDate) },
+                { key: 'faculty', header: 'Faculty', render: (row) => row.facultyName || row.facultyId || '-' },
+                { key: 'subject', header: 'Subject', render: (row) => `${row.subjectCode || '-'} - ${row.subjectName || ''}` },
+                { key: 'class', header: 'Sem / Sec', render: (row) => `Sem ${row.semester || '-'} | Sec ${row.section || '-'}` },
+                { key: 'period', header: 'Period', render: (row) => `P${row.periodNumber || '-'}` },
+                {
+                  key: 'stage',
+                  header: 'Reminder',
+                  render: (row) => row.notificationStage === '0' || row.notificationStage === 0
+                    ? 'Class start'
+                    : row.notificationStage ? `${row.notificationStage} min before` : row.eventType || '-',
+                },
+                { key: 'sent', header: 'Sent at', render: (row) => stampText(row.sentAt || row.createdAt) },
+                { key: 'delivery', header: 'Delivery', render: (row) => <Badge tone={row.notificationStatus === 'UNREAD' ? 'warning' : 'success'}>{row.notificationStatus}</Badge> },
+                { key: 'attendance', header: 'Attendance', render: (row) => row.attendanceStatus ? <StatusBadge status={row.attendanceStatus} /> : '-' },
+                {
+                  key: 'action',
+                  header: 'Action',
+                  render: (row) => (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDetailRecord({ recordId: row.recordId })}>
+                      View period
+                    </button>
+                  ),
+                },
+              ]}
+              rows={notificationRows}
+              keyField="notificationId"
+              emptyTitle="No automatic notifications yet"
+              emptyDescription="Reminders appear here after the scheduler reaches a configured stage."
+            />
+            {notificationPagination?.totalPages > 1 ? (
+              <div className="mt-2">
+                <Pagination pagination={notificationPagination} onPageChange={setNotificationPage} />
+              </div>
+            ) : null}
+          </CardBody>
+        </Card>
+      </div>
 
       <div className="mt-2">
         <Card>

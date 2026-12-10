@@ -65,6 +65,8 @@ const ManagementDashboard = ({ variant }) => {
     { key: 'materials', label: 'Materials', value: d.materials?.total ?? 0, icon: <IconBooks size={20} /> },
     { key: 'exams', label: 'Exams', value: d.exams?.total ?? 0, hint: `${d.exams?.upcoming ?? 0} upcoming`, icon: <IconExam size={20} /> },
     { key: 'announcements', label: 'Announcements', value: d.announcements?.total ?? 0, icon: <IconMegaphone size={20} /> },
+    { key: 'lettersApproved', label: 'Letters approved', value: d.letters?.approved ?? 0, icon: <IconClipboard size={20} />, tone: 'success' },
+    { key: 'lettersRejected', label: 'Letters rejected', value: d.letters?.rejected ?? 0, icon: <IconClipboard size={20} />, tone: 'danger' },
     ...(variant === 'admin'
       ? [{ key: 'users', label: 'Active accounts', value: d.system?.activeUsers ?? 0, hint: `${d.system?.totalUsers ?? 0} total users`, icon: <IconShield size={20} /> },
         { key: 'marks', label: 'Marks records', value: d.marks?.total ?? 0, icon: <IconMarks size={20} /> }]
@@ -126,6 +128,19 @@ const ManagementDashboard = ({ variant }) => {
             <div className="muted">
               Temporary substitutions apply to one date only. Permanent changes update future timetable rows. Both faculty members are notified automatically, and period attendance is synchronized for open periods.
             </div>
+          </SectionCard>
+        </div>
+      ) : null}
+
+      {d.letters ? (
+        <div className="mt-2">
+          <SectionCard title="Letter approvals" subtitle="Student letter request status (scoped to your view)">
+            <Grid>
+              <StatCard label="Pending faculty" value={d.letters.pendingFaculty ?? 0} icon={<IconClock size={20} />} tone="warning" />
+              <StatCard label="Pending HOD" value={d.letters.pendingHod ?? 0} icon={<IconClock size={20} />} tone="warning" />
+              <StatCard label="Approved" value={d.letters.approved ?? 0} icon={<IconClipboard size={20} />} tone="success" />
+              <StatCard label="Rejected" value={d.letters.rejected ?? 0} icon={<IconClipboard size={20} />} tone="danger" />
+            </Grid>
           </SectionCard>
         </div>
       ) : null}

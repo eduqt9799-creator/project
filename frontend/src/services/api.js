@@ -74,10 +74,7 @@ const unwrap = (response) => ({
  * header (CSV reports also add a UTF-8 BOM for Excel), which axios would treat
  * as a normal payload.
  */
-const downloadFromUrl = async (endpoint, fallbackFileName) => {
-  const token = tokenStore.get();
-  const response = await fetch(endpoint, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-
+const saveBlobResponse = async (response, fallbackFileName) => {
   if (!response.ok) {
     let message = 'The file could not be downloaded.';
     try {
@@ -102,6 +99,26 @@ const downloadFromUrl = async (endpoint, fallbackFileName) => {
   anchor.remove();
   URL.revokeObjectURL(objectUrl);
   return { fileName };
+};
+
+const downloadFromUrl = async (endpoint, fallbackFileName) => {
+  const token = tokenStore.get();
+  const response = await fetch(endpoint, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  return saveBlobResponse(response, fallbackFileName);
+};
+
+/** POST a JSON body (letter content, filters) and download the returned file. */
+const downloadFromPost = async (endpoint, body, fallbackFileName) => {
+  const token = tokenStore.get();
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body || {}),
+  });
+  return saveBlobResponse(response, fallbackFileName);
 };
 
 export const http = {
@@ -216,6 +233,7 @@ export const periodAttendanceApi = {
   today: () => http.get('/faculty-period-attendance/today'),
   list: (params) => http.get('/faculty-period-attendance', params),
   missed: (params) => http.get('/faculty-period-attendance/missed', params),
+  notifications: (params) => http.get('/faculty-period-attendance/notification-monitoring', params),
   get: (id) => http.get(`/faculty-period-attendance/${id}`),
   detail: (id) => http.get(`/faculty-period-attendance/${id}`),
   generatePdf: (id) => http.post(`/faculty-period-attendance/${id}/pdf`),
@@ -226,13 +244,15 @@ export const periodAttendanceApi = {
   settings: (params) => http.get('/faculty-period-attendance/settings', params),
   saveSettings: (body) => http.put('/faculty-period-attendance/settings', body),
   reconcile: (body) => http.post('/faculty-period-attendance/reconcile', body || {}),
-  exportCsv: (params) => {
-    const query = new URLSearchParams(
-      Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '' && value !== 'all')
-    ).toString();
+  exportCsv: (params, format = 'csv') => {
+    const ext = ['pdf','docx','csv'].includes(format) ? format : 'csv';
+    const query = new URLSearchParams({
+      ...Object.fromEntries(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '' && value !== 'all')),
+      format: ext,
+    }).toString();
     return downloadFromUrl(
       `${api.defaults.baseURL}/faculty-period-attendance/export${query ? `?${query}` : ''}`,
-      'faculty-period-attendance.csv'
+      `faculty-period-attendance.${ext}`
     );
   },
 };
@@ -266,6 +286,43 @@ export const usersApi = {
   globalSearch: (q) => http.get('/users/search/global', { q }),
 };
 
+/**
+ * Student letter requests.
+ *
+ * `renderDocument` downloads a preview PDF/Word that has not been saved yet;
+ * `download` downloads the frozen letter of an approved request.
+ */
+export const lettersApi = {
+  meta: () => http.get('/letters/meta'),
+  list: (params) => http.get('/letters', params),
+  get: (id) => http.get(`/letters/${id}`),
+  create: (body) => http.post('/letters', body),
+  preview: (body) => http.post('/letters/preview', body),
+  resubmit: (id, body) => http.post(`/letters/${id}/resubmit`, body),
+  facultyDecision: (id, body) => http.post(`/letters/${id}/faculty-decision`, body),
+  hodDecision: (id, body) => http.post(`/letters/${id}/hod-decision`, body),
+  renderDocument: (content, format) =>
+    downloadFromPost(`${api.defaults.baseURL}/letters/render-document`, { content, format }, `letter.${format === 'docx' ? 'docx' : 'pdf'}`),
+  download: (id, format = 'pdf') =>
+    downloadFromUrl(`${api.defaults.baseURL}/letters/${id}/download?format=${format}`, `letter.${format === 'docx' ? 'docx' : 'pdf'}`),
+  exportReport: (params, format = 'csv') => {
+    const ext = ['pdf', 'docx', 'csv'].includes(format) ? format : 'csv';
+    const query = new URLSearchParams({
+      ...Object.fromEntries(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '' && value !== 'all')),
+      format: ext,
+    }).toString();
+    return downloadFromUrl(`${api.defaults.baseURL}/letters/export${query ? `?${query}` : ''}`, `student-letter-requests.${ext}`);
+  },
+  exportCsv: (params) => {
+    const ext = 'csv';
+    const query = new URLSearchParams({
+      ...Object.fromEntries(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '' && value !== 'all')),
+      format: ext,
+    }).toString();
+    return downloadFromUrl(`${api.defaults.baseURL}/letters/export${query ? `?${query}` : ''}`, `student-letter-requests.${ext}`);
+  },
+};
+
 /* ------------------------------------------------------------------ reports */
 
 /** Human-readable header for a report column key. */
@@ -277,15 +334,18 @@ export const reportColumnLabel = (column) =>
     .trim();
 
 /**
- * Downloads a report as CSV (UTF-8 BOM for Excel is added by the server).
+ * Downloads a report in the selected format (pdf, docx, csv).
+ * All matching records are exported server-side (not just the visible page).
  */
-const downloadCsv = (report, params) => {
-  const query = new URLSearchParams(
-    Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '' && value !== 'all')
-  ).toString();
+const downloadReport = (report, params, format = 'csv') => {
+  const ext = ['pdf', 'xlsx', 'csv', 'docx'].includes(format) ? format : 'csv';
+  const query = new URLSearchParams({
+    ...Object.fromEntries(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '' && value !== 'all')),
+    format: ext,
+  }).toString();
   return downloadFromUrl(
     `${api.defaults.baseURL}/reports/${report}/download${query ? `?${query}` : ''}`,
-    `${report}.csv`
+    `${report}.${ext}`
   );
 };
 
@@ -294,7 +354,7 @@ export const reportsApi = {
   catalogue: () => http.get('/reports'),
   /** Preview rows (already department scoped + filtered server-side). */
   preview: (report, params) => http.get(`/reports/${report}`, params),
-  download: (report, params) => downloadCsv(report, params),
+  download: (report, params, format = 'csv') => downloadReport(report, params, format),
 };
 
 export default api;

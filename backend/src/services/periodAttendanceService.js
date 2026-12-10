@@ -23,11 +23,31 @@ const STATUS = {
 };
 
 const TERMINAL = new Set([STATUS.SUBMITTED, STATUS.CORRECTED, STATUS.CANCELLED]);
+const DEFAULT_LEAD_TIMES = [15, 5, 0];
+const parseLeadTimes = (value, fallback = DEFAULT_LEAD_TIMES) => {
+  const raw = Array.isArray(value) ? value : String(value === null || value === undefined ? '' : value).split(',');
+  const items = raw.filter((item) => String(item).trim() !== '');
+  const numbers = items
+    .map((item) => Number(String(item).trim()))
+    .filter((item) => Number.isFinite(item) && item >= 0 && item <= 180);
+  const unique = Array.from(new Set(numbers)).sort((a, b) => b - a);
+  return unique.length ? unique.slice(0, 6) : fallback.slice();
+};
+const toBool = (value, fallback = false) => {
+  if (value === null || value === undefined || value === '') return fallback;
+  if (typeof value === 'boolean') return value;
+  const text = String(value).trim().toLowerCase();
+  if (['true', '1', 'yes', 'y'].includes(text)) return true;
+  if (['false', '0', 'no', 'n'].includes(text)) return false;
+  return fallback;
+};
 const DEFAULT_SETTINGS = {
   submissionWindowMinutes: Number(process.env.PERIOD_ATTENDANCE_WINDOW_MINUTES || 0),
   graceMinutes: Number(process.env.PERIOD_ATTENDANCE_GRACE_MINUTES || 0),
   reminderMinutes: Number(process.env.PERIOD_ATTENDANCE_REMINDER_MINUTES || 10),
   lookbackDays: Number(process.env.PERIOD_ATTENDANCE_LOOKBACK_DAYS || 14),
+  notificationLeadTimes: parseLeadTimes(process.env.PERIOD_ATTENDANCE_NOTIFICATION_STAGES || '15,5,0'),
+  notificationsEnabled: toBool(process.env.PERIOD_ATTENDANCE_NOTIFICATIONS, true),
 };
 
 const conflict = (message) => new ApiError(409, message);
@@ -147,6 +167,8 @@ const normalizeRecord = (row) => {
     facultyId: trim(row.facultyId),
     facultyName: trim(row.facultyName),
     timetableId: trim(row.timetableId),
+    allocationId: trim(row.allocationId),
+    classroom: trim(row.classroom),
     subjectId: trim(row.subjectId),
     subjectCode: upper(row.subjectCode),
     subjectName: trim(row.subjectName),
@@ -231,6 +253,8 @@ const settingsFor = async (departmentId) => {
     graceMinutes: numeric(found.graceMinutes, DEFAULT_SETTINGS.graceMinutes),
     reminderMinutes: numeric(found.reminderMinutes, DEFAULT_SETTINGS.reminderMinutes),
     lookbackDays: Math.max(1, numeric(found.lookbackDays, DEFAULT_SETTINGS.lookbackDays)),
+    notificationLeadTimes: parseLeadTimes(found.notificationLeadTimes, DEFAULT_SETTINGS.notificationLeadTimes),
+    notificationsEnabled: toBool(found.notificationsEnabled, DEFAULT_SETTINGS.notificationsEnabled),
   };
 };
 
@@ -244,6 +268,8 @@ const saveSettings = async (input, user, actor) => {
     graceMinutes: numeric(input.graceMinutes, DEFAULT_SETTINGS.graceMinutes),
     reminderMinutes: numeric(input.reminderMinutes, DEFAULT_SETTINGS.reminderMinutes),
     lookbackDays: Math.max(1, numeric(input.lookbackDays, DEFAULT_SETTINGS.lookbackDays)),
+    notificationLeadTimes: parseLeadTimes(input.notificationLeadTimes, DEFAULT_SETTINGS.notificationLeadTimes).join(','),
+    notificationsEnabled: toBool(input.notificationsEnabled, DEFAULT_SETTINGS.notificationsEnabled),
     updatedBy: user.userId,
   };
   const result = await appsScript.post('save_attendance_settings', { record }, actor);
@@ -555,8 +581,17 @@ const buildCandidates = ({ date, timetable, subjects, allocations, faculty, alte
       (s) => upper(s.subjectCode) === upper(row.subjectCode) && numeric(s.semester) === numeric(row.semester)
     );
     const person = facultyForSlot(row, faculty, allocations);
+    const allocation = allocations.find(
+      (item) =>
+        upper(item.subjectCode) === upper(row.subjectCode) &&
+        numeric(item.semester) === numeric(row.semester) &&
+        sectionOf(item.section) === section &&
+        trim(item.status || 'active').toLowerCase() === 'active' &&
+        (!person.facultyId || trim(item.facultyId) === person.facultyId)
+    );
     return {
       timetableId: trim(row.timetableId),
+      allocationId: allocation ? trim(allocation.allocationId) : '',
       subjectId: subject ? trim(subject.subjectId) : '',
       subjectCode: upper(row.subjectCode),
       subjectName: trim(row.subjectName) || (subject ? trim(subject.subjectName) : ''),
@@ -565,6 +600,7 @@ const buildCandidates = ({ date, timetable, subjects, allocations, faculty, alte
       periodNumber,
       facultyId: person.facultyId,
       facultyName: person.facultyName,
+      classroom: trim(row.room || row.classroom),
       attendanceDate: date,
       scheduledStartTime: trim(row.startTime),
       scheduledEndTime: trim(row.endTime),
@@ -579,12 +615,14 @@ const buildCandidates = ({ date, timetable, subjects, allocations, faculty, alte
 const slotFields = (row) => ({
   facultyId: trim(row.facultyId),
   facultyName: trim(row.facultyName),
+  allocationId: trim(row.allocationId),
   subjectId: trim(row.subjectId),
   subjectCode: upper(row.subjectCode),
   subjectName: trim(row.subjectName),
   semester: numeric(row.semester),
   section: sectionOf(row.section),
   periodNumber: numeric(row.periodNumber),
+  classroom: trim(row.classroom),
   scheduledStartTime: trim(row.scheduledStartTime),
   scheduledEndTime: trim(row.scheduledEndTime),
 });
@@ -733,7 +771,37 @@ const loadNotificationIndex = async () => {
   }
 };
 
-const queueNotification = (index, recipient, record, eventType, title, message, type) => {
+const notificationMetadata = (record, ctx) => {
+  const timetable = (ctx.timetable || []).find((row) => trim(row.timetableId) === trim(record.timetableId));
+  const allocation = (ctx.allocations || []).find(
+    (row) =>
+      (record.allocationId && trim(row.allocationId) === trim(record.allocationId)) ||
+      (upper(row.subjectCode) === upper(record.subjectCode) &&
+        numeric(row.semester) === numeric(record.semester) &&
+        sectionOf(row.section) === sectionOf(record.section) &&
+        trim(row.facultyId) === trim(record.facultyId))
+  );
+  return {
+    recordId: trim(record.recordId),
+    timetableId: trim(record.timetableId),
+    allocationId: trim(record.allocationId) || (allocation ? trim(allocation.allocationId) : ''),
+    facultyId: trim(record.facultyId),
+    facultyName: trim(record.facultyName),
+    subjectId: trim(record.subjectId),
+    subjectCode: upper(record.subjectCode),
+    subjectName: trim(record.subjectName),
+    semester: numeric(record.semester),
+    section: sectionOf(record.section),
+    periodNumber: numeric(record.periodNumber),
+    classroom: trim(record.classroom) || (timetable ? trim(timetable.room || timetable.classroom) : ''),
+    notificationDate: trim(record.attendanceDate).slice(0, 10),
+    scheduledPeriodStart: startFor(record) ? startFor(record).toISOString() : '',
+    departmentId: trim(record.departmentId) || SINGLE_DEPARTMENT.departmentId,
+    departmentCode: trim(record.departmentCode) || SINGLE_DEPARTMENT.departmentCode,
+  };
+};
+
+const queueNotification = (index, recipient, record, eventType, title, message, type, extras = {}) => {
   if (!recipient || !recipient.userId) return false;
   const entityId = `${record.recordId}::${eventType}`;
   const key = `faculty_period_attendance|${entityId}|${recipient.userId}`;
@@ -755,6 +823,7 @@ const queueNotification = (index, recipient, record, eventType, title, message, 
     eventType,
     relatedRecordId: record.recordId,
     readStatus: 'UNREAD',
+    ...extras,
   });
   return true;
 };
@@ -788,10 +857,17 @@ const managerRecipients = (record, ctx) =>
     return !dept || dept === trim(record.departmentId);
   });
 
-const notifyRecord = (index, record, ctx, eventType, title, message, type) => {
-  facultyRecipients(record, ctx).forEach((recipient) => queueNotification(index, recipient, record, eventType, title, message, type));
+const notifyRecord = (index, record, ctx, eventType, title, message, type, stage) => {
+  const metadata = {
+    ...notificationMetadata(record, ctx),
+    sentAt: nowIso(),
+    deliveryStatus: 'IN_APP',
+    notificationStage: stage === undefined || stage === null ? '' : String(stage),
+    minutesBefore: stage === undefined || stage === null ? '' : numeric(stage),
+  };
+  facultyRecipients(record, ctx).forEach((recipient) => queueNotification(index, recipient, record, eventType, title, message, type, metadata));
   if ([ 'MISSED', 'CORRECTION_REQUESTED' ].includes(eventType)) {
-    managerRecipients(record, ctx).forEach((recipient) => queueNotification(index, recipient, record, eventType, title, message, type));
+    managerRecipients(record, ctx).forEach((recipient) => queueNotification(index, recipient, record, eventType, title, message, type, metadata));
   }
 };
 
@@ -1383,6 +1459,94 @@ const listRecords = async (user, query) => {
   return { rows: pageRows, pagination, settings, summary };
 };
 
+/**
+ * HOD/Admin view of the automatic period-notification history. The
+ * Notifications sheet is the delivery log, so this deliberately reads the same
+ * rows the faculty notification centre sees instead of rebuilding a second
+ * history from the attendance record.
+ */
+const notificationMonitoring = async (user, query = {}) => {
+  if (!isManager(user)) throw forbidden('Only the HOD or an admin can monitor period notifications.');
+  const role = trim(user.role).toLowerCase();
+  const departmentId = role === 'admin'
+    ? trim(query.departmentId)
+    : trim(user.departmentId) || SINGLE_DEPARTMENT.departmentId;
+  const [rows, periodRows] = await Promise.all([
+    dataService.notifications().catch(() => []),
+    dataService.facultyPeriodAttendance().catch(() => []),
+  ]);
+  const records = new Map((periodRows || []).map((row) => [trim(row.recordId), normalizeRecord(row)]));
+  const from = trim(query.from || query.startDate);
+  const to = trim(query.to || query.endDate);
+  const facultyId = trim(query.facultyId);
+  const subjectCode = upper(query.subjectCode);
+  const subjectName = trim(query.subjectName).toLowerCase();
+  const periodNumber = trim(query.periodNumber);
+  const semester = trim(query.semester);
+  const section = sectionOf(query.section);
+  const stage = trim(query.notificationStage ?? query.stage);
+  const search = trim(query.search).toLowerCase();
+  const notificationStatus = trim(query.notificationStatus || query.readStatus).toLowerCase();
+  const attendanceStatus = upper(query.status);
+
+  const enriched = (rows || [])
+    .filter((row) => String(row.entityType || '') === 'faculty_period_attendance' || /^(PERIOD_REMINDER_|MISSED|DEADLINE_|WINDOW_|CORRECTION_|SUBMITTED)/.test(String(row.eventType || '')))
+    .map((row) => {
+      const record = records.get(trim(row.recordId || row.relatedRecordId));
+      const date = trim(row.notificationDate) || trim(record && record.attendanceDate) || trim(row.createdAt).slice(0, 10);
+      return {
+        ...row,
+        recordId: trim(row.recordId || row.relatedRecordId),
+        notificationDate: date,
+        facultyId: trim(row.facultyId) || trim(record && record.facultyId),
+        facultyName: trim(row.facultyName) || trim(record && record.facultyName),
+        subjectCode: upper(row.subjectCode) || upper(record && record.subjectCode),
+        subjectName: trim(row.subjectName) || trim(record && record.subjectName),
+        semester: numeric(row.semester || (record && record.semester)),
+        section: sectionOf(row.section || (record && record.section)),
+        periodNumber: numeric(row.periodNumber || (record && record.periodNumber)),
+        notificationStage: trim(row.notificationStage),
+        notificationStatus: toBool(row.isRead) ? 'READ' : 'UNREAD',
+        deliveryStatus: trim(row.deliveryStatus) || 'IN_APP',
+        attendanceStatus: record ? statusFor(record, new Date()) : '',
+        departmentId: trim(row.departmentId) || (record ? trim(record.departmentId) : ''),
+      };
+    })
+    .filter((row) => {
+      if (departmentId && trim(row.departmentId) && trim(row.departmentId) !== departmentId) return false;
+      if (facultyId && row.facultyId !== facultyId) return false;
+      if (subjectCode && row.subjectCode !== subjectCode) return false;
+      if (subjectName && !row.subjectName.toLowerCase().includes(subjectName)) return false;
+      if (periodNumber && String(row.periodNumber) !== periodNumber) return false;
+      if (semester && String(row.semester) !== semester) return false;
+      if (query.section && row.section !== section) return false;
+      if (stage && row.notificationStage !== stage) return false;
+      if (attendanceStatus && row.attendanceStatus !== attendanceStatus) return false;
+      if (from && row.notificationDate && row.notificationDate < from) return false;
+      if (to && row.notificationDate && row.notificationDate > to) return false;
+      if (notificationStatus === 'unread' && row.notificationStatus !== 'UNREAD') return false;
+      if (notificationStatus === 'read' && row.notificationStatus !== 'READ') return false;
+      if (search) {
+        const haystack = [
+          row.facultyName, row.facultyId, row.subjectCode, row.subjectName,
+          row.recordId, row.eventType, row.notificationStage, row.attendanceStatus,
+        ].map((value) => String(value || '').toLowerCase()).join(' ');
+        if (!haystack.includes(search)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+  const summary = {
+    total: enriched.length,
+    unread: enriched.filter((row) => row.notificationStatus === 'UNREAD').length,
+    read: enriched.filter((row) => row.notificationStatus === 'READ').length,
+    reminders: enriched.filter((row) => String(row.eventType || '').startsWith('PERIOD_REMINDER_')).length,
+  };
+  const { rows: pageRows, pagination } = dataService.paginate(enriched, query.page, query.limit || 50);
+  return { rows: pageRows, pagination, summary };
+};
+
 const summarize = (rows) => {
   const summary = { total: rows.length };
   Object.values(STATUS).forEach((status) => {
@@ -1570,11 +1734,29 @@ const reconcile = async (options = {}) => {
       const deadline = deadlineOf(record, settings);
       if (!start || !deadline) return;
       const reminderMs = settings.reminderMinutes * 60000;
-      if (status === STATUS.UPCOMING && start.getTime() - now.getTime() <= reminderMs && start.getTime() > now.getTime()) {
-        notifyRecord(index, record, ctx, 'CLASS_REMINDER', 'Class starts soon', `${record.subjectCode} semester ${record.semester} section ${record.section} period ${record.periodNumber} starts at ${record.scheduledStartTime}.`, 'info');
-      }
-      if (status === STATUS.OPEN && now.getTime() >= start.getTime()) {
-        notifyRecord(index, record, ctx, 'WINDOW_OPENED', 'Attendance window opened', `Mark attendance for ${record.subjectCode} semester ${record.semester} section ${record.section} period ${record.periodNumber} before ${istLabel(deadline.toISOString())}.`, 'info');
+      if (settings.notificationsEnabled) {
+        const classLine = [
+          record.facultyName,
+          `${record.subjectCode}${record.subjectName ? ` - ${record.subjectName}` : ''}`,
+          `Semester ${record.semester}`,
+          `Section ${record.section}`,
+          `Period ${record.periodNumber}`,
+          `${record.scheduledStartTime}-${record.scheduledEndTime}`,
+          record.classroom ? `Room ${record.classroom}` : '',
+        ].filter(Boolean).join(' | ');
+        parseLeadTimes(settings.notificationLeadTimes).forEach((stage) => {
+          const stageStart = start.getTime() - stage * 60000;
+          const due = stage > 0
+            ? status === STATUS.UPCOMING && now.getTime() >= stageStart && now.getTime() < start.getTime()
+            : status === STATUS.OPEN && now.getTime() >= start.getTime() && now.getTime() <= deadline.getTime();
+          if (!due) return;
+          const eventType = `PERIOD_REMINDER_${stage}`;
+          const title = stage > 0 ? 'Upcoming Class Reminder' : 'Class Starts Now - Mark Attendance';
+          const message = stage > 0
+            ? `${classLine}. Class starts in ${stage} minute(s). Open period attendance and mark the register.`
+            : `${classLine}. Attendance is due by ${istLabel(deadline.toISOString())}. Open period attendance now.`;
+          notifyRecord(index, record, ctx, eventType, title, message, 'info', stage);
+        });
       }
       if (status === STATUS.OPEN && deadline.getTime() - now.getTime() <= reminderMs && deadline.getTime() > now.getTime()) {
         notifyRecord(index, record, ctx, 'DEADLINE_APPROACHING', 'Attendance deadline approaching', `${record.subjectCode} semester ${record.semester} section ${record.section} period ${record.periodNumber} is due by ${istLabel(deadline.toISOString())}.`, 'warning');
@@ -1609,6 +1791,8 @@ const reconcile = async (options = {}) => {
 module.exports = {
   STATUS,
   DEFAULT_SETTINGS,
+  DEFAULT_LEAD_TIMES,
+  parseLeadTimes,
   TZ,
   istParts,
   istAt,
@@ -1633,6 +1817,7 @@ module.exports = {
   decideCorrection,
   queryRecords,
   listRecords,
+  notificationMonitoring,
   todayFor,
   missedFor,
   exportRows,

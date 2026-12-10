@@ -34,7 +34,7 @@ router.get(
   '/',
   asyncHandler(async (req, res) => {
     const unavailable = [];
-    const [departments, students, faculty, hods, subjects, allocations, attendance, materials, assignments, marks, timetable, exams, announcements, notifications] =
+    const [departments, students, faculty, hods, subjects, allocations, attendance, materials, assignments, marks, timetable, exams, announcements, notifications, letterRequests] =
       await Promise.all([
         load('departments', () => dataService.departments(), unavailable),
         load('students', () => dataService.students(), unavailable),
@@ -50,6 +50,7 @@ router.get(
         load('exams', () => dataService.exams(), unavailable),
         load('announcements', () => dataService.announcements(), unavailable),
         load('notifications', () => dataService.notifications(), unavailable),
+        load('StudentLetterRequests', () => dataService.studentLetterRequests(), unavailable),
       ]);
 
     const { role, departmentId } = req.user;
@@ -70,6 +71,29 @@ router.get(
     const dAnnouncements = announcements.filter(inDept);
     const dNotifications = notifications.filter((n) => String(n.userId || '') === String(req.user.userId));
 
+    const dLetters = (letterRequests || []).filter((row) => {
+      if (isAdmin) return true;
+      if (String(row.departmentId || '') !== String(departmentId || '')) return false;
+      if (role === 'hod') return true;
+      if (role === 'faculty') {
+        return String(row.facultyUserId || '') === String(req.user.userId || '') ||
+          (req.user.facultyId && String(row.facultyId || '') === String(req.user.facultyId || ''));
+      }
+      if (role === 'student') {
+        return String(row.studentUserId || '') === String(req.user.userId || '') ||
+          (req.user.registerNumber && String(row.registerNumber || '').toUpperCase() === String(req.user.registerNumber || '').toUpperCase());
+      }
+      return false;
+    });
+    const letterStatus = (s) => String(s || '').toUpperCase();
+    const letterCounts = {
+      total: dLetters.length,
+      pendingFaculty: dLetters.filter((r) => letterStatus(r.requestStatus) === 'PENDING_FACULTY').length,
+      pendingHod: dLetters.filter((r) => letterStatus(r.requestStatus) === 'FACULTY_APPROVED_PENDING_HOD').length,
+      approved: dLetters.filter((r) => letterStatus(r.requestStatus) === 'APPROVED').length,
+      rejected: dLetters.filter((r) => ['REJECTED_BY_FACULTY', 'REJECTED_BY_HOD'].includes(letterStatus(r.requestStatus))).length,
+    };
+
     const base = {
       departments: { total: isAdmin ? countBy(departments) : countBy(departments.filter((d) => String(d.departmentId) === String(departmentId))) },
       students: { total: countBy(dStudents), active: countBy(dStudents.filter((s) => String(s.status || 'active') === 'active')) },
@@ -85,6 +109,7 @@ router.get(
       exams: { total: countBy(dExams), upcoming: countBy(dExams.filter((e) => String(e.date) >= new Date().toISOString().slice(0, 10))) },
       announcements: { total: countBy(dAnnouncements) },
       notifications: { total: countBy(dNotifications), unread: countBy(dNotifications.filter((n) => !toBool(n.isRead))) },
+      letters: letterCounts,
     };
 
     
@@ -186,6 +211,7 @@ router.get(
           timetable: { total: countBy(dTimetable.filter((t) => Number(t.semester) === Number(me.semester))) },
           announcements: { total: countBy(myAnnouncements), latest: myAnnouncements.slice(0, 5) },
           notifications: { unread: countBy(dNotifications.filter((n) => !toBool(n.isRead))), total: countBy(dNotifications) },
+          letters: letterCounts,
         },
       });
     }

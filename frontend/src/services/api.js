@@ -13,7 +13,7 @@ export const tokenStore = {
 };
 
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api',
+  baseURL: import.meta.env.VITE_API_BASE_URL || 'https://project-2-j0cf.onrender.com/api',
   headers: { 'Content-Type': 'application/json' },
   // Must exceed the backend's APPS_SCRIPT_TIMEOUT_MS, otherwise the browser
   // aborts first and reports a generic network error instead of the real cause.

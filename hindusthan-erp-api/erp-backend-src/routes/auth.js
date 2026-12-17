@@ -2,7 +2,6 @@
 const bcrypt = require('bcryptjs');
 const appsScript = require('../services/appsScriptClient');
 const dataService = require('../services/dataService');
-const sessionService = require('../services/sessionService');
 const { verifyPasswordLegacyAware } = require('../services/passwordHash');
 const { signToken, ROLE_PRIORITY, authenticateUser, actorOf } = require('../middleware/auth');
 const { asyncHandler, badRequest } = require('../middleware/error');
@@ -131,29 +130,26 @@ router.post(
     }
 
     const profileUser = await buildProfileResponse(user);
-    const session = await sessionService.createSession(profileUser, req);
-    const token = signToken({ ...user, sessionId: session.sessionId });
-    return res.json({ success: true, message: 'Login successful', token, sessionId: session.sessionId, user: profileUser });
+    const token = signToken({ ...user });
+    return res.json({ success: true, message: 'Login successful', token, user: profileUser });
   })
 );
 
-// POST /api/auth/logout
+// POST /api/auth/logout  (JWT is stateless; client clears token)
 router.post(
   '/logout',
   authenticateUser,
-  asyncHandler(async (req, res) => {
-    await sessionService.endSession(req.user.sessionId, actorOf(req), 'logout');
+  asyncHandler(async (_req, res) => {
     return res.json({ success: true, message: 'Logged out successfully' });
   })
 );
 
-// POST /api/auth/heartbeat
+// POST /api/auth/heartbeat  (keeps client session UX; auth is JWT + Users sheet)
 router.post(
   '/heartbeat',
   authenticateUser,
   asyncHandler(async (req, res) => {
-    const session = await sessionService.touchSession(req.user.sessionId, actorOf(req));
-    return res.json({ success: true, message: 'Session active', data: { sessionId: req.user.sessionId || '', active: true, lastSeenAt: session?.lastSeenAt || new Date().toISOString() } });
+    return res.json({ success: true, message: 'Session active', data: { sessionId: req.user.sessionId || '', active: true, lastSeenAt: new Date().toISOString() } });
   })
 );
 

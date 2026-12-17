@@ -1,7 +1,6 @@
 ﻿const jwt = require('jsonwebtoken');
 const env = require('../config/env');
 const dataService = require('../services/dataService');
-const sessionService = require('../services/sessionService');
 const { SINGLE_DEPARTMENT } = require('../config/department');
 
 const ROLE_PRIORITY = ['student', 'faculty', 'hod', 'admin'];
@@ -13,7 +12,6 @@ const signToken = (user) =>
       role: user.role,
       departmentId: user.departmentId || '',
       email: user.email,
-      sid: user.sessionId || '',
     },
     env.jwtSecret,
     { expiresIn: env.jwtExpiresIn }
@@ -61,21 +59,8 @@ const authenticateUser = async (req, res, next) => {
 
     const role = String(user.role || '').toLowerCase();
 
-    let session = null;
-    if (payload.sid) {
-      session = await sessionService.resolveSession(payload.sid);
-      console.log('[AUTH SESSION CHECK]', {
-  found: Boolean(session),
-  userMatched: Boolean(session && String(session.userId || '') === String(user.userId || '')),
-  active: session ? sessionService.isActive(session) : false,
-  status: session?.status || 'missing',
-  hasLastSeenAt: Boolean(session?.lastSeenAt),
-  hasExpiresAt: Boolean(session?.expiresAt),
-});
-      if (!session || String(session.userId || '') !== String(user.userId || '') || !sessionService.isActive(session)) {
-        return res.status(401).json({ success: false, message: 'Session expired. Please log in again.' });
-      }
-    }
+    // Auth source of truth is the Users sheet + JWT. No UserSessions dependency.
+    // (Re-validated above: user exists, active, role recognized.)
 
     // The deployment serves one department, so a non-admin session is always
     // scoped to it; this keeps reads, writes and bridge actor checks consistent
@@ -96,8 +81,8 @@ const authenticateUser = async (req, res, next) => {
       facultyId: user.facultyId || '',
       hodId: user.hodId || '',
       registerNumber: user.registerNumber || '',
-      sessionId: payload.sid || '',
-      session,
+      sessionId: '',
+      session: null,
       // NOTE: `req.user.profile` is intentionally NOT the Users sheet row here.
       // Several student-scoped routes (crudFactory#applyStudentScope, the
       // materials/assignments extra-filters) treat `req.user.profile` as the

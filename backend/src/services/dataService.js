@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Data access layer. Every read/write goes through Google Apps Script -> Google Sheets.
  * The department scope + role scope is applied here (server-side) BEFORE any response is sent.
  */
@@ -11,7 +11,7 @@ const { SINGLE_DEPARTMENT, isSingleDepartment, canonicalDepartment } = require('
  * Short-lived read cache.
  *
  * The bridge takes 6-17s per table read, and reference tables (users,
- * departments) are requested on nearly every route — often several times within
+ * departments) are requested on nearly every route – often several times within
  * one request. Without this, a sign-in alone spent 25s+ and timed out. Cached
  * reads are keyed by the current write generation, so any mutation discards
  * them, and concurrent reads of the same table share one in-flight request.
@@ -158,6 +158,7 @@ module.exports = {
   naturalCompare,
   // table accessors
   users: () => list('users').then((rows) => rows.map(normalizeUser)),
+  userSessions: () => list('user_sessions'),
   students: () => list('students'),
   faculty: () => list('faculty'),
   hods: () => list('hods'),

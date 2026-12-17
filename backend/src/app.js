@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
@@ -26,6 +26,7 @@ const examRoutes = require('./routes/exams');
 const announcementRoutes = require('./routes/announcements');
 const notificationRoutes = require('./routes/notifications');
 const letterRoutes = require('./routes/letters');
+const presenceRoutes = require('./routes/presence');
 const userRoutes = require('./routes/users');
 
 const app = express();
@@ -71,6 +72,7 @@ app.use('/api/exams', examRoutes);
 app.use('/api/announcements', announcementRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/letters', letterRoutes);
+app.use('/api/presence', presenceRoutes);
 app.use('/api/users', userRoutes);
 
 app.use(notFoundHandler);

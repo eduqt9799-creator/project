@@ -1,9 +1,9 @@
-/**
+﻿/**
  * Central authentication store (single source of truth for the session).
- * Role/department here is for UI rendering only — the backend re-authorises
+ * Role/department here is for UI rendering only – the backend re-authorises
  * every request and never trusts values sent by the client.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { authApi, tokenStore, setUnauthorizedHandler } from '../services/api';
 
 const AuthContext = createContext(null);
@@ -19,19 +19,53 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(() => tokenStore.get());
   const [initialising, setInitialising] = useState(true);
+  const heartbeatRef = useRef(null);
 
-  const logout = useCallback(() => {
+  const stopHeartbeat = useCallback(() => {
+    if (heartbeatRef.current) {
+      clearInterval(heartbeatRef.current);
+      heartbeatRef.current = null;
+    }
+  }, []);
+
+  const logout = useCallback(async ({ server = true } = {}) => {
+    stopHeartbeat();
+    const hasToken = Boolean(tokenStore.get());
+    if (server && hasToken) {
+      try { await authApi.logout(); } catch { /* local logout still proceeds */ }
+    }
     tokenStore.clear();
     setToken(null);
     setUser(null);
-  }, []);
+  }, [stopHeartbeat]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      stopHeartbeat();
       tokenStore.clear();
       setToken(null);
       setUser(null);
     });
+  }, [stopHeartbeat]);
+
+  const startHeartbeat = useCallback(() => {
+    stopHeartbeat();
+    if (!tokenStore.get()) return;
+    const ping = async () => {
+      try { await authApi.heartbeat(); } catch { /* next request/auth check handles expiry */ }
+    };
+    ping();
+    heartbeatRef.current = setInterval(ping, 45000);
+  }, [stopHeartbeat]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && tokenStore.get()) {
+        authApi.heartbeat().catch(() => {});
+      }
+    };
+    window.addEventListener('visibilitychange', onVisibility);
+    return () => window.removeEventListener('visibilitychange', onVisibility);
   }, []);
 
   // Restore the session on reload by re-validating the token with the backend.
@@ -47,9 +81,10 @@ export const AuthProvider = ({ children }) => {
         if (!cancelled) {
           setUser(profile.data);
           setToken(tokenStore.get());
+          startHeartbeat();
         }
       } catch {
-        if (!cancelled) logout();
+        if (!cancelled) logout({ server: false });
       } finally {
         if (!cancelled) setInitialising(false);
       }
@@ -58,15 +93,16 @@ export const AuthProvider = ({ children }) => {
     return () => {
       cancelled = true;
     };
-  }, [logout]);
+  }, [logout, startHeartbeat]);
 
   const login = useCallback(async (email, password) => {
     const result = await authApi.login(email, password);
     tokenStore.set(result.token);
     setToken(result.token);
     setUser(result.user);
+    startHeartbeat();
     return result.user;
-  }, []);
+  }, [startHeartbeat]);
 
   const refresh = useCallback(async () => {
     const profile = await authApi.me();

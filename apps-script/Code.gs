@@ -125,6 +125,13 @@ var SCHEMA = {
     'alteredBy', 'alteredByName', 'alteredByRole', 'approvedBy', 'approvedByName',
     'approvedAt', 'departmentId', 'departmentName', 'createdAt', 'updatedAt',
   ],
+  
+  UserSessions: [
+    'sessionId', 'userId', 'email', 'name', 'role', 'departmentId',
+    'registerNumber', 'employeeId', 'deviceLabel', 'loginAt',
+    'lastSeenAt', 'logoutAt', 'expiresAt', 'status',
+  ],
+
   SubjectAllocations: [
     'allocationId', 'departmentId', 'departmentName', 'semester', 'subjectCode',
     'subjectName', 'facultyId', 'facultyName', 'assignedDate', 'assignedBy',
@@ -218,6 +225,7 @@ var PK = {
   AttendanceSettings: 'settingsId',
   SubjectAllocations: 'allocationId',
   StaffPeriodAlterations: 'alterationId',
+  UserSessions: 'sessionId',
   Materials: 'materialId',
   Assignments: 'assignmentId',
   AssignmentSubmissions: 'submissionId',
@@ -247,6 +255,7 @@ var ID_PREFIX = {
   AttendanceSettings: 'FAS',
   SubjectAllocations: 'ALC',
   StaffPeriodAlterations: 'SPA',
+  UserSessions: 'SES',
   Materials: 'MAT',
   Assignments: 'ASG',
   AssignmentSubmissions: 'SUBM',
@@ -288,6 +297,8 @@ var TABLE_BY_RESOURCE = {
   subject_allocations: 'SubjectAllocations',
   staff_period_alteration: 'StaffPeriodAlterations',
   staff_period_alterations: 'StaffPeriodAlterations',
+  user_session: 'UserSessions',
+  user_sessions: 'UserSessions',
   attendance: 'Attendance',
   attendance_session: 'AttendanceSessions',
   attendance_sessions: 'AttendanceSessions',
@@ -336,6 +347,7 @@ var DEPARTMENT_FIELD = {
   AttendanceSettings: 'departmentId',
   SubjectAllocations: 'departmentId',
   StaffPeriodAlterations: 'departmentId',
+  UserSessions: 'departmentId',
   Materials: 'departmentId',
   Assignments: 'departmentId',
   AssignmentSubmissions: 'departmentId',
@@ -1892,6 +1904,18 @@ function doPost(e) {
 
     if (action === 'create_notifications') {
       return ok_('Notifications created.', createRows_('Notifications', body.records || []));
+    }
+
+    if (action === 'create_user_session') {
+      return ok_('User session created.', createRows_('UserSessions', [body.record || {}])[0]);
+    }
+
+    if (action === 'update_user_session') {
+      var sessionId = String(body.id || (body.record || {}).sessionId || '').trim();
+      if (!sessionId) throw new Error('A sessionId is required.');
+      var updatedSession = updateRow_('UserSessions', sessionId, body.record || {});
+      if (!updatedSession) throw new Error('No UserSessions row with id ' + sessionId + '.');
+      return ok_('User session updated.', updatedSession);
     }
 
     if (action === 'migrate_single_department') {

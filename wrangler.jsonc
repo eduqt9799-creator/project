@@ -1,0 +1,8 @@
+{
+  "name": "hindusthan-erp-api",
+  "compatibility_date": "2026-12-08",
+  "vars": {
+    "CLIENT_URL": "https://hindusthan-erp-frontend.pages.dev,https://localhost",
+    "APPS_SCRIPT_ALLOW_LEGACY_PLAINTEXT": "false"
+  }
+}

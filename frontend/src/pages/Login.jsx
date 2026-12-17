@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Alert, PasswordInput, TextInput } from '../components/ui';
 import { IconCheck, IconShield } from '../components/Icons';
@@ -12,6 +13,8 @@ const POINTS = [
 
 export default function Login() {
   const { login } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState({});
@@ -45,7 +48,8 @@ export default function Login() {
         hod: '/hod/dashboard',
         admin: '/admin/dashboard',
       }[loggedIn.role] || '/login';
-      window.location.assign(home);
+      const from = location.state?.from;
+      navigate(typeof from === 'string' && from.startsWith('/') ? from : home, { replace: true });
     } catch (error) {
       setFormError(error.message || 'Unable to sign in. Please try again.');
       setErrors(error.fieldErrors || {});

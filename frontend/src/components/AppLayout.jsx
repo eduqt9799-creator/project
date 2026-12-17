@@ -80,6 +80,7 @@ const NAV_BY_ROLE = {
         { to: '/hod/allocations', label: 'Subject Allocation', icon: IconClipboard },
         { to: '/hod/students', label: 'Student Management', icon: IconUsers },
         { to: '/hod/faculty', label: 'Faculty Management', icon: IconUser },
+        { to: '/hod/user-status', label: 'User Status', icon: IconClock },
         { to: '/hod/period-attendance', label: 'Faculty Attendance', icon: IconClock },
         { to: '/hod/period-alterations', label: 'Period Alterations', icon: IconCalendar },
         { to: '/hod/subjects', label: 'Subject Management', icon: IconBook },
@@ -113,6 +114,7 @@ const NAV_BY_ROLE = {
         { to: '/admin/students', label: 'Student Management', icon: IconUsers },
         { to: '/admin/faculty', label: 'Faculty Management', icon: IconUser },
         { to: '/admin/hods', label: 'HOD Management', icon: IconShield },
+        { to: '/admin/user-status', label: 'User Status', icon: IconClock },
         { to: '/admin/subjects', label: 'Subject Management', icon: IconBook },
         { to: '/admin/attendance', label: 'Attendance', icon: IconAttendance },
         { to: '/admin/period-attendance', label: 'Staff Attendance', icon: IconClock },
@@ -336,8 +338,8 @@ export const AppLayout = () => {
     setMobileOpen(false);
   }, [location.pathname]);
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate('/login', { replace: true });
   };
 

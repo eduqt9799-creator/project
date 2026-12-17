@@ -210,11 +210,12 @@ const LEGACY_TABLES = {
   announcements: 'Announcements',
   notifications: 'Notifications',
   audit_log: 'AuditLog',
+  user_sessions: 'UserSessions',
 };
 
 // Tables the legacy deployment does not have at all. Failing loudly beats
 // silently pretending an empty table exists.
-const LEGACY_MISSING = new Set(['HODs', 'Exams', 'Notifications', 'AssignmentSubmissions', 'AuditLog']);
+const LEGACY_MISSING = new Set(['HODs', 'Exams', 'Notifications', 'AssignmentSubmissions', 'AuditLog', 'UserSessions']);
 
 let protocol = (process.env.APPS_SCRIPT_PROTOCOL || 'auto').toLowerCase();
 
@@ -311,9 +312,17 @@ const request = async (method, action, { params = {}, payload = {} } = {}, attem
       // audit entry after it mutates, so posting one used to reject the whole
       // request with 502 *after* the real write had already succeeded. A
       // side-car log that cannot be stored must not fail the primary write.
-      if (verb === 'update' && LEGACY_MISSING.has(table) && !payload.id) {
+      if (LEGACY_MISSING.has(table)) {
+        if (verb === 'update' && !payload.id) {
+          clearTimeout(timer);
+          return { success: true, message: `No "${table}" sheet in this deployment; entry skipped.`, data: null };
+        }
         clearTimeout(timer);
-        return { success: true, message: `No "${table}" sheet in this deployment; entry skipped.`, data: null };
+        throw new AppsScriptError(
+          `The connected Apps Script deployment has no "${table}" sheet, so ${action} is unavailable. Deploy apps-script/Code.gs to support ${table}.`,
+          { table },
+          'table_not_supported'
+        );
       }
       body = { action: verb, table, data: payload.record };
       if (payload.id) body.id = String(payload.id);
@@ -408,13 +417,13 @@ const request = async (method, action, { params = {}, payload = {} } = {}, attem
     }
 
     // The legacy script rejects an action name it does not know with HTTP 200 and
-    // a plain "Invalid GET action" message, so the !response.ok branch above can
-    // never see it. When auto-detection picked the wrong dialect — its probe is
-    // inconclusive whenever the deployment answers with a Google error page — this
-    // message is the only signal, so switch dialect and retry once.
+    // a plain "Invalid/Unknown ... action" message, so the !response.ok branch above can
+    // never see it. When auto-detection picked the wrong dialect, its probe is
+    // inconclusive whenever the deployment answers with a Google error page, so
+    // this message is the only signal; switch dialect and retry once.
     if (dialect !== 'legacy' && attempt === 0 && typeof parsed === 'object') {
       const raw = String(parsed.message || parsed.error || '');
-      if (/invalid (get|post) action/i.test(raw)) {
+      if (/(invalid|unknown)\s+(get|post)\s+action/i.test(raw)) {
         protocol = 'legacy';
         clearTimeout(timer);
         return request(method, action, { params, payload }, attempt + 1);

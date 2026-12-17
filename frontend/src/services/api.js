@@ -13,7 +13,7 @@ export const tokenStore = {
 };
 
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'https://project-2-j0cf.onrender.com/api',
+  baseURL: import.meta.env.VITE_API_BASE_URL || 'https://erp-backend-7guo.onrender.com/api',
   headers: { 'Content-Type': 'application/json' },
   // Must exceed the backend's APPS_SCRIPT_TIMEOUT_MS, otherwise the browser
   // aborts first and reports a generic network error instead of the real cause.
@@ -128,10 +128,14 @@ export const http = {
   del: (url, body) => api.delete(url, { data: body }).then(unwrap),
 };
 
+
+
 /* ----------------------------------------------------------------- modules */
 
 export const authApi = {
   login: (email, password) => api.post('/auth/login', { email, password }).then((r) => r.data),
+  logout: () => api.post('/auth/logout').then((r) => r.data),
+  heartbeat: () => api.post('/auth/heartbeat').then((r) => r.data),
   me: () => api.get('/auth/me').then((r) => r.data),
   updateProfile: (body) => api.put('/auth/me', body).then((r) => r.data),
   changePassword: (currentPassword, newPassword) => api.put('/auth/password', { currentPassword, newPassword }).then((r) => r.data),
@@ -141,6 +145,10 @@ export const dashboardApi = {
   get: () => http.get('/dashboard'),
   /** HOD Department Control Center: allocation coverage, workload, at-risk students. */
   controlCenter: (params) => http.get('/dashboard/control-center', params),
+};
+
+export const presenceApi = {
+  list: (params) => http.get('/presence', params),
 };
 
 const resource = (path) => ({

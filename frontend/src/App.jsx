@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+﻿import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from './components/AppLayout';
 import { ToastProvider } from './components/ui';
 import { useAuth } from './context/AuthContext';
@@ -18,6 +18,7 @@ import {
   AssignmentsPage, DepartmentsPage, ExamsPage, FacultyPage, FacultyStudentsPage, HodsPage,
   MarksPage, MaterialsPage, StudentsPage, SubjectAllocationPage, SubjectsPage, TimetablePage, UsersPage,
 } from './pages/management/CrudPages';
+import UserPresencePage from './pages/management/UserPresencePage';
 import { AdminLetterManagement, FacultyLetterApproval, HodLetterApproval } from './pages/management/LetterPages';
 import { DepartmentControlCenterPage, ReportsPage } from './pages/management/DepartmentPages';
 import { AdminPeriodAttendancePage, HodPeriodAttendancePage, StaffPeriodAttendancePage } from './pages/management/PeriodAttendancePages';
@@ -94,6 +95,7 @@ export default function App() {
               <Route path="hod/allocations" element={<SubjectAllocationPage />} />
               <Route path="hod/students" element={<StudentsPage />} />
               <Route path="hod/faculty" element={<FacultyPage />} />
+              <Route path="hod/user-status" element={<UserPresencePage />} />
               <Route path="hod/subjects" element={<SubjectsPage />} />
               <Route path="hod/departments" element={<DepartmentsPage />} />
               <Route path="hod/attendance" element={<AttendanceHistoryPage canReopen />} />
@@ -115,6 +117,7 @@ export default function App() {
               <Route path="admin/period-alterations" element={<PeriodAlterationPage />} />
               <Route path="admin/departments" element={<DepartmentsPage adminOnly />} />
               <Route path="admin/users" element={<UsersPage />} />
+              <Route path="admin/user-status" element={<UserPresencePage />} />
               <Route path="admin/students" element={<StudentsPage />} />
               <Route path="admin/faculty" element={<FacultyPage />} />
               <Route path="admin/hods" element={<HodsPage />} />

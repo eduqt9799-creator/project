@@ -1,6 +1,7 @@
-const jwt = require('jsonwebtoken');
+﻿const jwt = require('jsonwebtoken');
 const env = require('../config/env');
 const dataService = require('../services/dataService');
+const sessionService = require('../services/sessionService');
 const { SINGLE_DEPARTMENT } = require('../config/department');
 
 const ROLE_PRIORITY = ['student', 'faculty', 'hod', 'admin'];
@@ -12,6 +13,7 @@ const signToken = (user) =>
       role: user.role,
       departmentId: user.departmentId || '',
       email: user.email,
+      sid: user.sessionId || '',
     },
     env.jwtSecret,
     { expiresIn: env.jwtExpiresIn }
@@ -58,6 +60,15 @@ const authenticateUser = async (req, res, next) => {
     }
 
     const role = String(user.role || '').toLowerCase();
+
+    let session = null;
+    if (payload.sid) {
+      session = await sessionService.resolveSession(payload.sid);
+      if (!session || String(session.userId || '') !== String(user.userId || '') || !sessionService.isActive(session)) {
+        return res.status(401).json({ success: false, message: 'Session expired. Please log in again.' });
+      }
+    }
+
     // The deployment serves one department, so a non-admin session is always
     // scoped to it; this keeps reads, writes and bridge actor checks consistent
     // even before the sheet migration has rewritten a legacy department value.
@@ -77,6 +88,8 @@ const authenticateUser = async (req, res, next) => {
       facultyId: user.facultyId || '',
       hodId: user.hodId || '',
       registerNumber: user.registerNumber || '',
+      sessionId: payload.sid || '',
+      session,
       // NOTE: `req.user.profile` is intentionally NOT the Users sheet row here.
       // Several student-scoped routes (crudFactory#applyStudentScope, the
       // materials/assignments extra-filters) treat `req.user.profile` as the
@@ -123,7 +136,7 @@ const resolveDepartmentId = (req, requestedDepartmentId) => {
 /**
  * The authenticated identity, forwarded to Apps Script so the bridge can
  * re-check department authority before it writes. Derived from the verified
- * session only — never from anything the client sent.
+ * session only – never from anything the client sent.
  */
 const actorOf = (req) =>
   req && req.user

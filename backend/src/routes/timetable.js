@@ -9,6 +9,7 @@ const { SINGLE_DEPARTMENT } = require('../config/department');
 const { timetableConflicts } = require('../utils/timetableConflicts');
 const { timeToMinutes } = require('./timetableInternal');
 const { loadStudentProfile } = require('../utils/studentScope');
+const { parseTimetableUpload, evaluateEntries, sectionOf: normalizeSection } = require('../services/timetableImport/validate');
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const dayIndex = (day) => DAYS.indexOf(String(day));
@@ -84,6 +85,8 @@ router.get(
       const profile = await loadStudentProfile(req, dataService);
       const own = profile ? Number(profile.semester) : NaN;
       if (Number.isFinite(own)) rows = rows.filter((r) => r.semester === undefined || r.semester === '' || Number(r.semester) === own);
+      const ownSection = normalizeSection(profile?.section || '');
+      if (ownSection) rows = rows.filter((r) => !r.section || normalizeSection(r.section) === ownSection);
     }
     if (semester) rows = rows.filter((r) => Number(r.semester) === Number(semester));
     if (section) rows = rows.filter((r) => sectionOf(r.section) === sectionOf(section));
@@ -152,6 +155,153 @@ router.get(
 
 // -------------------------------------------------------- conflict validation
 // Dry run for the grid: never writes, answers "may this cell exist?".
+const normalizeUploadEntries = (rows, defaults) => (Array.isArray(rows) ? rows : []).map((row) => ({
+  ...row,
+  section: normalizeSection(row.section || defaults.section),
+  semester: row.semester === '' || row.semester === undefined || row.semester === null ? Number(defaults.semester) : Number(row.semester),
+  departmentId: SINGLE_DEPARTMENT.departmentId,
+  departmentName: SINGLE_DEPARTMENT.departmentName,
+}));
+
+const timetableHistoryRows = async () => {
+  try {
+    const rows = await dataService.timetableHistory();
+    return Array.isArray(rows) ? rows : [];
+  } catch (error) {
+    if (/Unknown (?:GET|POST) action|not supported/i.test(String(error && error.message))) return [];
+    throw error;
+  }
+};
+
+router.post(
+  '/import/parse',
+  requireRole('admin', 'hod'),
+  asyncHandler(async (req, res) => {
+    const { fileName, mimeType, dataBase64, semester, section } = req.body || {};
+    if (!dataBase64) throw badRequest('Choose a timetable file to upload.');
+    const defaults = {
+      semester: semester === undefined || semester === '' ? '' : Number(semester),
+      section: normalizeSection(section || 'A'),
+    };
+    let parsed;
+    try {
+      parsed = await parseTimetableUpload({ fileName, mimeType, dataBase64, defaults });
+    } catch (error) {
+      const msg = String(error && error.message || 'Could not read the timetable file.');
+      if (error && error.status) throw error;
+      throw badRequest(msg);
+    }
+
+    const context = await conflictContext();
+    const rows = normalizeUploadEntries(parsed.rows, defaults);
+    const evaluated = evaluateEntries(rows, context);
+
+    await writeAudit(req, 'timetable_import_parse', '', {
+      fileName: parsed.file.fileName,
+      semester: defaults.semester,
+      section: defaults.section,
+      rowCount: evaluated.length,
+    });
+
+    return res.json({
+      success: true,
+      message: 'Timetable file processed.',
+      data: { file: parsed.file, rows: evaluated, warnings: parsed.warnings, rawText: parsed.rawText ? String(parsed.rawText).slice(0, 20000) : '' },
+    });
+  })
+);
+
+router.post(
+  '/import/publish',
+  requireRole('admin', 'hod'),
+  asyncHandler(async (req, res) => {
+    const { rows: inputRows, semester, section, fileName, replaceExisting = true } = req.body || {};
+    const defaults = { semester: Number(semester), section: normalizeSection(section || 'A') };
+    if (!Number.isFinite(defaults.semester) || defaults.semester < 1 || defaults.semester > 10) {
+      throw badRequest('Select a valid semester before publishing.');
+    }
+    const rows = normalizeUploadEntries(inputRows, defaults);
+    if (!rows.length) throw badRequest('No timetable rows to publish.');
+
+    const context = await conflictContext();
+    const evaluated = evaluateEntries(rows, context);
+    const invalid = evaluated.filter((r) => r.errors && r.errors.length);
+    if (invalid.length) {
+      return res.status(400).json({
+        success: false,
+        message: 'Fix ' + invalid.length + ' row(s) before publishing.',
+        errors: { rows: invalid.slice(0, 20).map((r) => ({ rowNumber: r.rowNumber, errors: r.errors })) },
+        data: { rows: evaluated },
+      });
+    }
+
+    const inScopeExisting = context.rows.filter((r) =>
+      inScope(req.user, r) &&
+      Number(r.semester) === defaults.semester &&
+      normalizeSection(r.section) === defaults.section
+    );
+
+    const created = [];
+    for (const row of evaluated) {
+      const record = dataService.removeUndefined({
+        day: row.day, startTime: row.startTime, endTime: row.endTime,
+        subjectCode: row.subjectCode, subjectName: row.subjectName,
+        semester: defaults.semester, section: defaults.section,
+        periodNumber: Number(row.periodNumber), facultyId: row.facultyId || '',
+        facultyName: row.facultyName || '',
+        departmentId: SINGLE_DEPARTMENT.departmentId, departmentName: SINGLE_DEPARTMENT.departmentName, status: 'active',
+      });
+      const result = await writeTimetableAction('save_timetable_entry', 'create_timetable', { record }, actorOf(req));
+      created.push((result && result.data) || record);
+    }
+
+    let replaced = 0;
+    if (replaceExisting) {
+      for (const row of inScopeExisting) {
+        const id = String(row.timetableId || '').trim();
+        if (!id) continue;
+        await writeTimetableAction('delete_timetable_entry', 'delete_timetable', { id }, actorOf(req));
+        replaced += 1;
+      }
+    }
+
+    const historyRecord = {
+      departmentId: SINGLE_DEPARTMENT.departmentId, departmentName: SINGLE_DEPARTMENT.departmentName,
+      semester: defaults.semester, section: defaults.section,
+      action: replaceExisting ? 'replace_publish' : 'publish',
+      fileName: String(fileName || '').trim(),
+      uploadedBy: req.user.userId || '', uploadedByName: req.user.name || '', uploadedByRole: req.user.role || '',
+      rowCount: created.length, replacedRowCount: replaced,
+      snapshotJson: JSON.stringify(evaluated.map((r) => ({
+        day: r.day, periodNumber: r.periodNumber, startTime: r.startTime, endTime: r.endTime,
+        subjectCode: r.subjectCode, subjectName: r.subjectName, facultyId: r.facultyId, facultyName: r.facultyName,
+        semester: defaults.semester, section: defaults.section,
+      }))).slice(0, 45000),
+      notes: replaceExisting ? ('Replaced ' + replaced + ' existing row(s).') : 'Published without replacing existing rows.',
+      createdAt: new Date().toISOString(),
+    };
+    try { await appsScript.post('create_timetable_history', { record: historyRecord }, actorOf(req)); } catch (error) { console.error('[timetable] failed to save history', error.message); }
+    await writeAudit(req, 'timetable_import_publish', '', { fileName: historyRecord.fileName, semester: defaults.semester, section: defaults.section, rowCount: created.length, replacedRowCount: replaced });
+
+    return res.status(201).json({ success: true, message: 'Timetable published (' + created.length + ' row(s)' + (replaceExisting ? ', replaced ' + replaced : '') + ').', data: { createdCount: created.length, replacedCount: replaced, semester: defaults.semester, section: defaults.section } });
+  })
+);
+
+router.get(
+  '/import/history',
+  requireRole('admin', 'hod'),
+  asyncHandler(async (req, res) => {
+    const semester = req.query.semester ? Number(req.query.semester) : null;
+    const section = req.query.section ? normalizeSection(req.query.section) : null;
+    let rows = await timetableHistoryRows();
+    rows = rows.filter((r) => inScope(req.user, r));
+    if (semester) rows = rows.filter((r) => Number(r.semester) === semester);
+    if (section) rows = rows.filter((r) => normalizeSection(r.section) === section);
+    rows.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return res.json({ success: true, message: 'Operation successful', data: rows.slice(0, 50) });
+  })
+);
+
 router.post(
   '/validate',
   requireRole('admin', 'hod', 'faculty'),

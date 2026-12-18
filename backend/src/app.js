@@ -39,8 +39,8 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '15mb' }));
+app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 if (!env.isProduction) app.use(morgan('dev'));
 
 app.get('/api/health', (req, res) => res.json({ success: true, message: 'Hindusthan Department ERP API is running', data: { env: env.nodeEnv, time: new Date().toISOString() } }));

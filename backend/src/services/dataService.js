@@ -188,6 +188,7 @@ module.exports = {
   assignmentSubmissions: () => list('assignment_submissions'),
   marks: () => list('marks'),
   timetable: () => list('timetable'),
+  timetableHistory: () => list('timetable_history'),
   staffPeriodAlterations: () => list('staff_period_alterations'),
   exams: () => list('exams'),
   announcements: () => list('announcements'),

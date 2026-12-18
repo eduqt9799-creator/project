@@ -1,10 +1,6 @@
 /**
- * Timetable as a sheet-like grid: one row per period, one column per day.
- *
- * A cell holds every class scheduled for that day + period; clicking an entry
- * edits it, clicking empty space (admin/HOD/faculty) creates one there. Legacy rows
- * without a periodNumber are listed below the grid so they stay editable.
- * There is no room field anywhere — the feature is subject/faculty/period only.
+ * Timetable grid: Monday-Saturday rows, period/break columns (with timings).
+ * Layout matches the department reference timetable; cell data is DB-driven.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
@@ -17,155 +13,159 @@ import { IconRefresh, IconTrash, IconUpload } from '../../components/Icons';
 import { SEMESTERS, WEEKDAY_COLUMNS, SECTIONS } from '../../config/constants';
 
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-const timeValue = (t) => (HHMM_RE.test(String(t || '')) ? String(t) : '');
-const timeGt = (a, b) => Boolean(timeValue(a) && timeValue(b) && a > b);
+const timeValue = (t) => (HHMM_RE.test(String(t || '').trim()) ? String(t).trim() : '');
 
-/* --------------------------------------------------------------- grid view */
+const toDisplayTime = (value) => {
+  const t = timeValue(value);
+  if (!t) return '';
+  const [h, m] = t.split(':').map(Number);
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const hour = h % 12 === 0 ? 12 : h % 12;
+  return `${hour}:${String(m).padStart(2, '0')} ${suffix}`;
+};
 
-/** Pure presentation: builds period rows × day columns out of raw timetable rows. */
+const displayRange = (start, end) => {
+  const a = toDisplayTime(start);
+  const b = toDisplayTime(end);
+  return a && b ? `${a} to ${b}` : (a || b || 'Time not set');
+};
+
+const REFERENCE_COLUMNS = [
+  { kind: 'period', periodNumber: 1, label: 'Period 1', startTime: '09:30', endTime: '10:15' },
+  { kind: 'period', periodNumber: 2, label: 'Period 2', startTime: '10:15', endTime: '11:00' },
+  { kind: 'break', key: 'short-1', label: 'Short Break', startTime: '11:00', endTime: '11:15' },
+  { kind: 'period', periodNumber: 3, label: 'Period 3', startTime: '11:15', endTime: '12:00' },
+  { kind: 'break', key: 'lunch', label: 'Lunch Break', startTime: '12:00', endTime: '12:45' },
+  { kind: 'period', periodNumber: 4, label: 'Period 4', startTime: '12:45', endTime: '13:30' },
+  { kind: 'period', periodNumber: 5, label: 'Period 5', startTime: '13:30', endTime: '14:15' },
+  { kind: 'break', key: 'short-2', label: 'Short Break', startTime: '14:15', endTime: '14:30' },
+  { kind: 'period', periodNumber: 6, label: 'Period 6', startTime: '14:30', endTime: '15:15' },
+  { kind: 'period', periodNumber: 7, label: 'Period 7', startTime: '15:15', endTime: '16:00' },
+];
+
+const DAY_ROWS = WEEKDAY_COLUMNS; // Monday-Saturday
+
 export const TimetableGrid = ({ rows = [], periods = [], canEdit = false, onCellClick, onEntryClick }) => {
-  const columns = useMemo(() => {
-    const hasSunday = rows.some((r) => String(r.day || '').trim().toLowerCase() === 'sunday');
-    return hasSunday ? WEEKDAY_COLUMNS.concat('Sunday') : WEEKDAY_COLUMNS;
-  }, [rows]);
-
-  // Period rows: whatever the API reported, unioned with anything present in
-  // the rows themselves, padded to at least 8 periods so an empty term still
-  // renders a usable sheet.
-  const periodRows = useMemo(() => {
+  const periodByNumber = useMemo(() => {
     const map = new Map();
-    periods.forEach((p) => {
+    (periods || []).forEach((p) => {
       const n = Number(p.periodNumber) || 0;
-      if (n) map.set(n, { periodNumber: n, startTime: timeValue(p.startTime), endTime: timeValue(p.endTime) });
-    });
-    rows.forEach((r) => {
-      const n = Number(r.periodNumber) || 0;
       if (!n) return;
-      const current = map.get(n) || { periodNumber: n, startTime: timeValue(r.startTime), endTime: timeValue(r.endTime) };
-      if (timeValue(r.startTime) && (!current.startTime || r.startTime < current.startTime)) current.startTime = r.startTime;
-      if (timeValue(r.endTime) && (!current.endTime || r.endTime > current.endTime)) current.endTime = r.endTime;
+      const current = map.get(n) || { periodNumber: n, startTime: '', endTime: '' };
+      if (timeValue(p.startTime) && (!current.startTime || p.startTime < current.startTime)) current.startTime = timeValue(p.startTime);
+      if (timeValue(p.endTime) && (!current.endTime || p.endTime > current.endTime)) current.endTime = timeValue(p.endTime);
       map.set(n, current);
     });
-
-    // Also account for legacy/un-numbered rows with start times
-    const unnumbered = rows.filter((r) => !Number(r.periodNumber) && timeValue(r.startTime));
-    const sortedStarts = [...new Set(unnumbered.map((r) => r.startTime))].sort();
-    sortedStarts.forEach((st) => {
-      const exists = [...map.values()].some((p) => p.startTime === st);
-      if (!exists) {
-        let nextP = 1;
-        while (map.has(nextP) && map.get(nextP).startTime) nextP += 1;
-        const matchingRow = unnumbered.find((r) => r.startTime === st);
-        map.set(nextP, {
-          periodNumber: nextP,
-          startTime: st,
-          endTime: timeValue(matchingRow?.endTime) || '',
-        });
-      }
+    (rows || []).forEach((r) => {
+      const n = Number(r.periodNumber) || 0;
+      if (!n) return;
+      const current = map.get(n) || { periodNumber: n, startTime: '', endTime: '' };
+      if (timeValue(r.startTime) && !current.startTime) current.startTime = timeValue(r.startTime);
+      if (timeValue(r.endTime) && !current.endTime) current.endTime = timeValue(r.endTime);
+      map.set(n, current);
     });
+    return map;
+  }, [periods, rows]);
 
-    const known = [...map.keys()];
-    const max = Math.max(8, ...known);
-    const all = [];
-    for (let n = 1; n <= max; n += 1) {
-      all.push(map.get(n) || { periodNumber: n, startTime: '', endTime: '' });
-    }
-    return all;
-  }, [rows, periods]);
+  const columns = useMemo(() => {
+    // Use reference structure; hydrate period timings from DB when available.
+    const base = REFERENCE_COLUMNS.map((col) => {
+      if (col.kind !== 'period') return col;
+      const db = periodByNumber.get(col.periodNumber);
+      return {
+        ...col,
+        startTime: db?.startTime || col.startTime,
+        endTime: db?.endTime || col.endTime,
+      };
+    });
+    // Append any extra DB periods not in reference (keeps data visible, no hardcoded entries).
+    const extra = [...periodByNumber.values()]
+      .filter((p) => !REFERENCE_COLUMNS.some((c) => c.kind === 'period' && c.periodNumber === p.periodNumber))
+      .sort((a, b) => a.periodNumber - b.periodNumber)
+      .map((p) => ({ kind: 'period', periodNumber: p.periodNumber, label: `Period ${p.periodNumber}`, startTime: p.startTime || '', endTime: p.endTime || '' }));
+    return base.concat(extra);
+  }, [periodByNumber]);
 
   const byCell = useMemo(() => {
     const map = new Map();
-    rows.forEach((r) => {
-      if (!r.day) return;
-      let n = Number(r.periodNumber) || 0;
-      if (!n && r.startTime) {
-        const matched = periodRows.find((p) => p.startTime === r.startTime);
-        if (matched) n = matched.periodNumber;
-      }
-      if (!n) return;
-      const normDay = String(r.day || '').trim().toLowerCase();
-      const key = `${normDay}|${n}`;
+    (rows || []).forEach((r) => {
+      const day = String(r.day || '').trim().toLowerCase();
+      const n = Number(r.periodNumber) || 0;
+      if (!day || !n) return;
+      const key = `${day}|${n}`;
       if (!map.has(key)) map.set(key, []);
       map.get(key).push(r);
     });
     return map;
-  }, [rows, periodRows]);
+  }, [rows]);
 
-  const unscheduled = useMemo(
-    () =>
-      rows.filter((r) => {
-        if (!r.day) return true;
-        let n = Number(r.periodNumber) || 0;
-        if (!n && r.startTime) {
-          const matched = periodRows.find((p) => p.startTime === r.startTime);
-          if (matched) n = matched.periodNumber;
-        }
-        return !n;
-      }),
-    [rows, periodRows]
-  );
+  const unscheduled = useMemo(() => (rows || []).filter((r) => {
+    const day = String(r.day || '').trim().toLowerCase();
+    const n = Number(r.periodNumber) || 0;
+    return !day || !n;
+  }), [rows]);
+
+  const renderPeriodCell = (day, col) => {
+    const normDay = String(day || '').trim().toLowerCase();
+    let entries = byCell.get(`${normDay}|${col.periodNumber}`) || [];
+    // fallback: match by start time if periodNumber missing on row was already handled above; keep safe
+    if (entries.length === 0 && col.startTime) {
+      entries = (rows || []).filter((r) => String(r.day || '').trim().toLowerCase() === normDay && timeValue(r.startTime) === timeValue(col.startTime) && (!Number(r.periodNumber) || Number(r.periodNumber) === col.periodNumber));
+    }
+    return (
+      <td key={`${day}-${col.periodNumber}`} className={canEdit ? 'tt-cell tt-cell-editable' : 'tt-cell'} onClick={canEdit && onCellClick ? () => onCellClick(day, col.periodNumber, col.startTime, col.endTime) : undefined}>
+        {entries.map((entry) => (
+          onEntryClick ? (
+            <button type="button" key={entry.timetableId || `${day}-${col.periodNumber}-${entry.subjectCode}-${entry.facultyId || entry.facultyName || ''}`} className="tt-entry" onClick={(event) => { event.stopPropagation(); onEntryClick(entry); }}>
+              <span className="tt-subject-code">{entry.subjectCode || entry.subjectName || '?'}</span>
+              {entry.subjectName && entry.subjectCode ? <span className="tt-subject-name">{entry.subjectName}</span> : null}
+              {entry.facultyName ? <span className="tt-faculty">{entry.facultyName}</span> : null}
+            </button>
+          ) : (
+            <div key={entry.timetableId || `${day}-${col.periodNumber}-${entry.subjectCode}-${entry.facultyId || entry.facultyName || ''}`} className="tt-entry tt-entry-static">
+              <span className="tt-subject-code">{entry.subjectCode || entry.subjectName || '?'}</span>
+              {entry.subjectName && entry.subjectCode ? <span className="tt-subject-name">{entry.subjectName}</span> : null}
+              {entry.facultyName ? <span className="tt-faculty">{entry.facultyName}</span> : null}
+            </div>
+          )
+        ))}
+        {canEdit && entries.length === 0 ? <span className="tt-add" title="Add class">+</span> : null}
+      </td>
+    );
+  };
 
   return (
     <div className="stack">
       <div className="tt-wrap">
-        <table className="tt-table">
+        <table className="tt-table tt-ref-table">
           <thead>
             <tr>
-              <th className="tt-period-col">Period</th>
-              {columns.map((day) => <th key={day}>{day.slice(0, 3)}</th>)}
+              <th className="tt-day-col tt-corner">Time / Day</th>
+              {columns.map((col) => (
+                <th key={col.kind === 'break' ? col.key : `p-${col.periodNumber}`} className={col.kind === 'break' ? `tt-break-head ${col.key === 'lunch' ? 'tt-lunch-head' : 'tt-short-head'}` : 'tt-period-head'}>
+                  <div className="tt-period-num">{col.label}</div>
+                  <div className="tt-period-time">{displayRange(col.startTime, col.endTime)}</div>
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody>
-            {periodRows.map((period) => (
-              <tr key={period.periodNumber}>
-                <td className="tt-period-col">
-                  <div className="tt-period-num">Period {period.periodNumber}</div>
-                  <div className="tt-period-time">
-                    {period.startTime && period.endTime ? `${period.startTime} – ${period.endTime}` : '—'}
-                  </div>
-                </td>
-                {columns.map((day) => {
-                  const normDay = String(day || '').trim().toLowerCase();
-                  let entries = byCell.get(`${normDay}|${period.periodNumber}`) || [];
-                  if (entries.length === 0 && period.startTime) {
-                    entries = rows.filter(
-                      (r) =>
-                        String(r.day || '').trim().toLowerCase() === normDay &&
-                        r.startTime === period.startTime
+            {DAY_ROWS.map((day, dayIndex) => (
+              <tr key={day}>
+                <td className="tt-day-col"><div className="tt-day-name">{day}</div></td>
+                {columns.map((col) => {
+                  if (col.kind === 'break') {
+                    if (dayIndex !== 0) return null;
+                    return (
+                      <td key={col.key} rowSpan={DAY_ROWS.length} className={`tt-break-cell ${col.key === 'lunch' ? 'tt-lunch-cell' : 'tt-short-cell'}`}>
+                        <div className="tt-break-inner">
+                          <div className="tt-break-label">{col.label}</div>
+                          <div className="tt-break-time">{displayRange(col.startTime, col.endTime)}</div>
+                        </div>
+                      </td>
                     );
                   }
-                  return (
-                    <td
-                      key={day}
-                      className={canEdit ? 'tt-cell tt-cell-editable' : 'tt-cell'}
-                      onClick={canEdit && onCellClick ? () => onCellClick(day, period.periodNumber, period.startTime, period.endTime) : undefined}
-                    >
-                      {entries.map((entry) => (
-                        onEntryClick ? (
-                          <button
-                            type="button"
-                            key={entry.timetableId || `${entry.day}-${entry.startTime}-${entry.subjectCode}`}
-                            className="tt-entry"
-                            onClick={(event) => { event.stopPropagation(); onEntryClick(entry); }}
-                          >
-                            <span className="tt-subject mono strong">{entry.subjectCode}</span>
-                            {entry.subjectName ? <span className="tt-name">{entry.subjectName}</span> : null}
-                            {entry.facultyName ? <span className="tt-faculty">{entry.facultyName}</span> : null}
-                          </button>
-                        ) : (
-                          <div
-                            key={entry.timetableId || `${entry.day}-${entry.startTime}-${entry.subjectCode}`}
-                            className="tt-entry tt-entry-static"
-                          >
-                            <span className="tt-subject mono strong">{entry.subjectCode}</span>
-                            {entry.subjectName ? <span className="tt-name">{entry.subjectName}</span> : null}
-                            {entry.facultyName ? <span className="tt-faculty">{entry.facultyName}</span> : null}
-                          </div>
-                        )
-                      ))}
-                      {canEdit && entries.length === 0 ? <span className="tt-add" title="Add class">+</span> : null}
-                    </td>
-                  );
+                  return renderPeriodCell(day, col);
                 })}
               </tr>
             ))}
@@ -175,26 +175,16 @@ export const TimetableGrid = ({ rows = [], periods = [], canEdit = false, onCell
 
       {unscheduled.length > 0 ? (
         <div className="tt-unscheduled">
-          <div className="tt-unscheduled-title">Entries without a period number</div>
+          <div className="tt-unscheduled-title">Entries without a day or period number</div>
           <div className="tt-unscheduled-list">
             {unscheduled.map((entry) => (
               onEntryClick ? (
-                <button
-                  type="button"
-                  key={entry.timetableId || `${entry.day}-${entry.startTime}-${entry.subjectCode}`}
-                  className="tt-unscheduled-item"
-                  onClick={() => onEntryClick(entry)}
-                >
-                  {entry.day || 'No day'} · {entry.startTime}–{entry.endTime} · {entry.subjectCode}
-                  {entry.facultyName ? ` · ${entry.facultyName}` : ''}
+                <button type="button" key={entry.timetableId || `${entry.day}-${entry.startTime}-${entry.subjectCode}-${entry.section || ''}`} className="tt-unscheduled-item" onClick={() => onEntryClick(entry)}>
+                  {entry.day || 'No day'} - {entry.startTime || '?'}-{entry.endTime || '?'} - {entry.subjectCode || entry.subjectName || 'Untitled'}{entry.facultyName ? ` - ${entry.facultyName}` : ''}
                 </button>
               ) : (
-                <div
-                  key={entry.timetableId || `${entry.day}-${entry.startTime}-${entry.subjectCode}`}
-                  className="tt-unscheduled-item tt-unscheduled-static"
-                >
-                  {entry.day || 'No day'} · {entry.startTime}–{entry.endTime} · {entry.subjectCode}
-                  {entry.facultyName ? ` · ${entry.facultyName}` : ''}
+                <div key={entry.timetableId || `${entry.day}-${entry.startTime}-${entry.subjectCode}-${entry.section || ''}`} className="tt-unscheduled-item tt-unscheduled-static">
+                  {entry.day || 'No day'} - {entry.startTime || '?'}-{entry.endTime || '?'} - {entry.subjectCode || entry.subjectName || 'Untitled'}{entry.facultyName ? ` - ${entry.facultyName}` : ''}
                 </div>
               )
             ))}

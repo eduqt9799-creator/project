@@ -120,6 +120,7 @@ export const CrudPage = ({
   headerExtra,
   modalSize = '',
   listParams = {},
+  fieldOptionsFor,
 }) => {
   const toast = useToast();
   const [params, setParams] = useState({ limit: 25, page: 1, ...listParams });
@@ -342,11 +343,14 @@ title={editing === 'new' ? `${addLabel} ${resourceLabel}` : `${resourceLabel} de
         <form id="crud-form" onSubmit={submit} noValidate>
           {state.error ? <div className="mb-2"><Alert tone="error">{state.error}</Alert></div> : null}
           <div className="form-grid">
-            {formFields.map((f) => (
-              <FormControl key={f.name} field={f} value={values[f.name] ?? ''} error={formErrors[f.name]}
-                required={f.required && (!f.requiredOnCreate || editing === 'new')}
-                onChange={(v) => changeValue(f.name, v)} />
-            ))}
+            {formFields.map((f) => {
+              const dynamicOptions = fieldOptionsFor ? fieldOptionsFor(f.name, values) : null;
+              return (
+                <FormControl key={f.name} field={dynamicOptions ? { ...f, options: dynamicOptions } : f} value={values[f.name] ?? ''} error={formErrors[f.name]}
+                  required={f.required && (!f.requiredOnCreate || editing === 'new')}
+                  onChange={(v) => changeValue(f.name, v)} />
+              );
+            })}
           </div>
         </form>
       </Modal>
@@ -1231,63 +1235,183 @@ export { TimetablePage } from './TimetableGrid';
 
 /* ------------------------------------------------------------------ exams */
 
+const EXAM_TYPE_OPTIONS = [
+  { value: 'internal', label: 'Internal Examination' },
+  { value: 'model', label: 'Model Examination' },
+  { value: 'class_test', label: 'Class Test' },
+];
+
+const examTypeLabel = (value) => EXAM_TYPE_OPTIONS.find((o) => o.value === String(value || '').toLowerCase().replace(/_(examination)$/, ''))?.label || String(value || '');
+
+const examNumberOptions = (type, custom = []) => {
+  const prefix = type === 'internal' ? 'Internal' : type === 'model' ? 'Model' : 'Class Test';
+  const fixed = ['1', '2', '3'].map((n) => ({ value: n.toUpperCase(), label: `${prefix} ${n}` }));
+  if (type !== 'class_test') return fixed;
+  const seen = new Set(fixed.map((o) => o.value));
+  custom.forEach((row) => {
+    const value = String(row.examNumber || '').trim().toUpperCase();
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    fixed.push({ value, label: `Class Test ${value}` });
+  });
+  return fixed;
+};
+
+const ExamNumberOptionsManager = ({ canManage }) => {
+  const toast = useToast();
+  const [rows, setRows] = useState([]);
+  const [value, setValue] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const res = await examsApi.numberOptions.list({ limit: 100, status: 'active' });
+      setRows(res.data || []);
+    } catch {
+      setRows([]);
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const add = async (event) => {
+    event.preventDefault();
+    const examNumber = String(value || '').trim().toUpperCase();
+    if (!examNumber) { setError('Enter a class test number.'); return; }
+    setSaving(true);
+    setError('');
+    try {
+      await examsApi.numberOptions.create({ examType: 'class_test', examNumber, status: 'active' });
+      setValue('');
+      toast.success('Class test number added', examNumber);
+      await load();
+    } catch (err) {
+      setError(err.message || 'Could not add this number.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (row) => {
+    setSaving(true);
+    try {
+      await examsApi.numberOptions.remove(row.optionId || row.id);
+      await load();
+    } catch (err) {
+      setError(err.message || 'Could not remove this number.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!canManage) return null;
+  return (
+    <Card>
+      <CardHeader title="Class Test numbers" subtitle="Add extra Class Test numbers when required." />
+      <CardBody>
+        {error ? <Alert tone="error">{error}</Alert> : null}
+        <form onSubmit={add} className="filterbar">
+          <TextInput label="New class test number" value={value} onChange={(e) => setValue(e.target.value)} placeholder="e.g. 4" required />
+          <button type="submit" className="btn btn-secondary" disabled={saving}><IconPlus size={16} />Add number</button>
+        </form>
+        <div className="tt-unscheduled-list" style={{ marginTop: 12 }}>
+          {rows.map((row) => (
+            <button type="button" key={row.optionId || row.id || row.examNumber} className="tt-unscheduled-item" onClick={() => remove(row)} disabled={saving} title="Remove this number">
+              {row.examNumber} x
+            </button>
+          ))}
+        </div>
+      </CardBody>
+    </Card>
+  );
+};
+
 export const ExamsPage = () => {
-  const { isAdmin, departmentName } = useAuth();
+  const { role, isAdmin, departmentName } = useAuth();
   const permissions = usePermissions();
   const departments = useDepartmentOptions(isAdmin);
   const canManage = permissions.isHod || permissions.isAdmin;
+  const [classTestNumbers, setClassTestNumbers] = useState([]);
+
+  useEffect(() => {
+    if (!canManage) return undefined;
+    let cancelled = false;
+    examsApi.numberOptions.list({ limit: 100, status: 'active' })
+      .then((res) => { if (!cancelled) setClassTestNumbers(res.data || []); })
+      .catch(() => { if (!cancelled) setClassTestNumbers([]); });
+    return () => { cancelled = true; };
+  }, [canManage]);
+
+  const fieldOptionsFor = (name, values) => {
+    if (name === 'examNumber') return examNumberOptions(values.examType, classTestNumbers);
+    return null;
+  };
 
   return (
-    <CrudPage
-      title="Examinations"
-      subtitle={isAdmin ? 'Examination schedule for all departments.' : `Examination schedule for ${departmentName || 'your department'}.`}
-      rowKey="examId"
-      canCreate={canManage}
-      canEdit={canManage}
-      canDelete={canManage}
-      emptyTitle="No examination records available."
-      searchPlaceholder="Search exam or subject"
-      addLabel="Add exam"
-      defaultValues={{ examType: 'internal', startTime: '10:00', endTime: '12:00' }}
-      resource={{
-        label: 'Exam',
-        idField: 'examId',
-        list: (params) => examsApi.list({ ...params, limit: 100 }),
-        create: (body) => examsApi.create({ ...body, semester: Number(body.semester) }),
-        update: (id, body) => examsApi.update(id, { ...body, semester: Number(body.semester) }),
-        remove: (id) => examsApi.remove(id),
-      }}
-      columns={[
-        { key: 'examName', header: 'Exam', render: (r) => <span className="strong">{r.examName}</span> },
-        { key: 'examType', header: 'Type', render: (r) => <Badge tone="info">{r.examType}</Badge> },
-        { key: 'subjectCode', header: 'Subject', render: (r) => <span className="mono">{r.subjectCode}</span> },
-        { key: 'semester', header: 'Semester', className: 'num' },
-        { key: 'date', header: 'Date' },
-        { key: 'time', header: 'Time', render: (r) => `${r.startTime} – ${r.endTime}` },
-        { key: 'room', header: 'Room', render: (r) => r.room || '—' },
-        ...(isAdmin ? [{ key: 'departmentName', header: 'Department' }] : []),
-      ]}
-      filters={[
-        { name: 'examType', label: 'Exam Type', options: ['internal', 'assignment', 'model', 'semester', 'practical'].map((t) => ({ value: t, label: t })) },
-        { name: 'semester', label: 'Semester', options: SEMESTERS },
-        ...(isAdmin ? [{ name: 'departmentId', label: 'Department', options: departments.map((d) => ({ value: d.departmentId, label: d.departmentName })) }] : []),
-      ]}
-      formFields={[
-        { name: 'examName', label: 'Exam Name', required: true, requiredOnCreate: true, rules: RULES.examName, span: true },
-        { name: 'examType', label: 'Exam Type', type: 'select', required: true, requiredOnCreate: true,
-          options: ['internal', 'assignment', 'model', 'semester', 'practical'].map((t) => ({ value: t, label: t })) },
-        { name: 'subjectCode', label: 'Subject Code', required: true, requiredOnCreate: true, rules: RULES.subjectCode },
-        { name: 'semester', label: 'Semester', type: 'number', required: true, min: 1, max: 10, requiredOnCreate: true, rules: RULES.semester },
-        { name: 'date', label: 'Date', type: 'date', required: true, requiredOnCreate: true, rules: RULES.date },
-        { name: 'startTime', label: 'Start Time', required: true, requiredOnCreate: true, rules: RULES.startTime },
-        { name: 'endTime', label: 'End Time', required: true, requiredOnCreate: true, rules: RULES.endTime },
-        { name: 'room', label: 'Room', rules: RULES.room },
-        ...(isAdmin ? [{
-          name: 'departmentId', label: 'Department', type: 'select', required: true, requiredOnCreate: true, rules: RULES.departmentId,
-          options: departments.map((d) => ({ value: d.departmentId, label: `${d.departmentCode} · ${d.departmentName}` })),
-        }] : []),
-      ]}
-    />
+    <>
+      <CrudPage
+        title="Examinations"
+        subtitle={isAdmin ? 'Examination schedule for all departments.' : `Examination schedule for ${departmentName || 'your department'}.`}
+        rowKey="examId"
+        canCreate={canManage}
+        canEdit={canManage}
+        canDelete={canManage}
+        emptyTitle="No examination records available."
+        searchPlaceholder="Search exam or subject"
+        addLabel="Add exam"
+        fieldOptionsFor={fieldOptionsFor}
+        listParams={role === 'faculty' ? { publishStatus: 'published' } : {}}
+        defaultValues={{ examType: 'internal', examNumber: '1', startTime: '10:00', endTime: '12:00', publishStatus: 'draft' }}
+        resource={{
+          label: 'Exam',
+          idField: 'examId',
+          list: (params) => examsApi.list({ ...params, limit: 100 }),
+          create: (body) => examsApi.create({ ...body, semester: Number(body.semester), examName: `${examTypeLabel(body.examType)} ${body.examNumber}` }),
+          update: (id, body) => examsApi.update(id, { ...body, semester: Number(body.semester), examName: `${examTypeLabel(body.examType)} ${body.examNumber}` }),
+          remove: (id) => examsApi.remove(id),
+        }}
+        columns={[
+          { key: 'examName', header: 'Exam', render: (r) => <span className="strong">{r.examName || `${examTypeLabel(r.examType)} ${r.examNumber || ''}`.trim()}</span> },
+          { key: 'examType', header: 'Type', render: (r) => <Badge tone="info">{examTypeLabel(r.examType)}</Badge> },
+          { key: 'examNumber', header: 'No.' },
+          { key: 'subjectCode', header: 'Subject Code', render: (r) => <span className="mono">{r.subjectCode}</span> },
+          { key: 'subjectName', header: 'Subject Name' },
+          { key: 'semester', header: 'Semester', className: 'num' },
+          { key: 'date', header: 'Date' },
+          { key: 'time', header: 'Time', render: (r) => `${r.startTime || ''} - ${r.endTime || ''}` },
+          { key: 'duration', header: 'Duration', render: (r) => r.duration || '-' },
+          { key: 'publishStatus', header: 'Status', render: (r) => <StatusBadge status={r.publishStatus || 'draft'} /> },
+          { key: 'examDetails', header: 'Details', render: (r) => r.examDetails || '-' },
+          ...(isAdmin ? [{ key: 'departmentName', header: 'Department' }] : []),
+        ]}
+        filters={[
+          { name: 'examType', label: 'Exam Type', options: EXAM_TYPE_OPTIONS },
+          { name: 'semester', label: 'Semester', options: SEMESTERS },
+          { name: 'publishStatus', label: 'Status', options: [{ value: 'published', label: 'Published' }, { value: 'draft', label: 'Draft' }] },
+          ...(isAdmin ? [{ name: 'departmentId', label: 'Department', options: departments.map((d) => ({ value: d.departmentId, label: d.departmentName })) }] : []),
+        ]}
+        formFields={[
+          { name: 'examType', label: 'Exam Type', type: 'select', required: true, requiredOnCreate: true, options: EXAM_TYPE_OPTIONS },
+          { name: 'examNumber', label: 'Exam Number', type: 'select', required: true, requiredOnCreate: true, options: examNumberOptions('internal') },
+          { name: 'subjectCode', label: 'Subject Code', required: true, requiredOnCreate: true, rules: RULES.subjectCode },
+          { name: 'subjectName', label: 'Subject Name', required: true, requiredOnCreate: true, rules: RULES.subjectName },
+          { name: 'semester', label: 'Semester', type: 'number', required: true, min: 1, max: 10, requiredOnCreate: true, rules: RULES.semester },
+          { name: 'date', label: 'Exam Date', type: 'date', required: true, requiredOnCreate: true, rules: RULES.date },
+          { name: 'startTime', label: 'Start Time', required: true, requiredOnCreate: true, rules: RULES.startTime },
+          { name: 'endTime', label: 'End Time', required: true, requiredOnCreate: true, rules: RULES.endTime },
+          { name: 'duration', label: 'Duration', required: true, requiredOnCreate: true, placeholder: 'e.g. 2 hours' },
+          { name: 'examDetails', label: 'Exam Details', type: 'textarea', span: true },
+          { name: 'publishStatus', label: 'Publish Status', type: 'select', required: true, options: [{ value: 'draft', label: 'Draft' }, { value: 'published', label: 'Published' }] },
+          { name: 'room', label: 'Room', rules: RULES.room },
+          ...(isAdmin ? [{
+            name: 'departmentId', label: 'Department', type: 'select', required: true, requiredOnCreate: true, rules: RULES.departmentId,
+            options: departments.map((d) => ({ value: d.departmentId, label: `${d.departmentCode} - ${d.departmentName}` })),
+          }] : []),
+        ]}
+      />
+      <ExamNumberOptionsManager canManage={canManage} />
+    </>
   );
 };
 

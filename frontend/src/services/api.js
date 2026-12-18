@@ -207,7 +207,10 @@ export const staffPeriodAlterationsApi = {
   options: (params) => http.get('/staff-period-alterations/options', params),
   create: (body) => http.post('/staff-period-alterations', body),
 };
-export const examsApi = resource('/exams');
+export const examsApi = {
+  ...resource('/exams'),
+  numberOptions: resource('/exams/number-options'),
+};
 export const departmentsApi = resource('/departments');
 
 export const assignmentsApi = {

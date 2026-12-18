@@ -708,17 +708,23 @@ export const StudentTimetable = () => {
 /* -------------------------------------------------------------------- exams */
 
 export const StudentExams = () => {
-  const list = useApiList((p) => examsApi.list({ ...p, limit: 200 }), []);
+  const list = useApiList((p) => examsApi.list({ ...p, limit: 200, publishStatus: 'published' }), []);
+
+  const typeLabel = (value) => ({ internal: 'Internal Examination', model: 'Model Examination', class_test: 'Class Test' })[String(value || '').toLowerCase().replace(/_(examination)$/, '')] || String(value || '');
 
   return (
     <>
-      <PageHeader title="Examinations" subtitle="Only examinations for your department and semester are shown." />
+      <PageHeader title="Examinations" subtitle="Published examination schedules for your department and semester are shown." />
       <Card>
         <CardHeader title="Exam schedule" actions={(
-          <div style={{ minWidth: 170 }}>
+          <div style={{ minWidth: 190 }}>
             <SelectInput label="" value={list.params.examType || ''} onChange={(e) => list.setParam('examType', e.target.value)}
               placeholder="All exam types"
-              options={['internal', 'assignment', 'model', 'semester', 'practical'].map((t) => ({ value: t, label: t.charAt(0).toUpperCase() + t.slice(1) }))} />
+              options={[
+                { value: 'internal', label: 'Internal Examination' },
+                { value: 'model', label: 'Model Examination' },
+                { value: 'class_test', label: 'Class Test' },
+              ]} />
           </div>
         )} />
         <CardBody tight>
@@ -728,16 +734,18 @@ export const StudentExams = () => {
               <DataTable
                 rows={list.rows}
                 keyField="examId"
-                emptyTitle="No examination records available."
+                emptyTitle="No published examination records available."
                 columns={[
-                  { key: 'examName', header: 'Exam', render: (r) => <span className="strong">{r.examName}</span> },
-                  { key: 'examType', header: 'Type', render: (r) => <Badge tone="info">{r.examType}</Badge> },
+                  { key: 'examName', header: 'Exam', render: (r) => <span className="strong">{r.examName || `${typeLabel(r.examType)} ${r.examNumber || ''}`.trim()}</span> },
+                  { key: 'examType', header: 'Type', render: (r) => <Badge tone="info">{typeLabel(r.examType)}</Badge> },
+                  { key: 'examNumber', header: 'No.' },
                   { key: 'subjectCode', header: 'Subject Code', render: (r) => <span className="mono">{r.subjectCode}</span> },
                   { key: 'subjectName', header: 'Subject' },
                   { key: 'semester', header: 'Semester', render: (r) => `Sem ${r.semester}` },
                   { key: 'date', header: 'Date' },
-                  { key: 'time', header: 'Time', render: (r) => `${r.startTime} – ${r.endTime}` },
-                  { key: 'room', header: 'Room' },
+                  { key: 'time', header: 'Time', render: (r) => `${r.startTime || ''} - ${r.endTime || ''}` },
+                  { key: 'duration', header: 'Duration', render: (r) => r.duration || '-' },
+                  { key: 'examDetails', header: 'Details', render: (r) => r.examDetails || '-' },
                 ]}
               />
             )}

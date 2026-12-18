@@ -15,6 +15,15 @@ import { SEMESTERS, WEEKDAY_COLUMNS, SECTIONS } from '../../config/constants';
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const timeValue = (t) => (HHMM_RE.test(String(t || '').trim()) ? String(t).trim() : '');
 
+const timeGt = (a, b) => {
+  const av = timeValue(a);
+  const bv = timeValue(b);
+  if (!av || !bv) return false;
+  const [ah, am] = av.split(':').map(Number);
+  const [bh, bm] = bv.split(':').map(Number);
+  return (ah * 60 + am) > (bh * 60 + bm);
+};
+
 const toDisplayTime = (value) => {
   const t = timeValue(value);
   if (!t) return '';
@@ -428,23 +437,32 @@ const TimetableCellModal = ({ open, entry, defaults, semester, section, periods,
     allocations.forEach((a) => {
       const code = String(a.subjectCode || '').trim().toUpperCase();
       if (!code || seen.has(code)) return;
-      seen.set(code, { value: code, label: `${code} · ${a.subjectName || code}` });
+      seen.set(code, { value: code, label: `${code} - ${a.subjectName || code}` });
     });
+    const current = String(values.subjectCode || '').trim().toUpperCase();
+    if (current && !seen.has(current)) {
+      seen.set(current, { value: current, label: values.subjectName ? `${current} - ${values.subjectName}` : current });
+    }
     return [...seen.values()].sort((a, b) => a.value.localeCompare(b.value));
-  }, [allocations]);
+  }, [allocations, values.subjectCode, values.subjectName]);
 
   const facultyOptions = useMemo(() => {
     const matching = values.subjectCode
       ? allocations.filter((a) => String(a.subjectCode || '').trim().toUpperCase() === values.subjectCode)
       : allocations;
+    const source = matching.length ? matching : allocations;
     const seen = new Map();
-    matching.forEach((a) => {
+    source.forEach((a) => {
       const id = String(a.facultyId || '').trim();
       if (!id || seen.has(id)) return;
       seen.set(id, { value: id, label: a.facultyName || id });
     });
+    const currentId = String(values.facultyId || '').trim();
+    if (currentId && !seen.has(currentId)) {
+      seen.set(currentId, { value: currentId, label: values.facultyName || currentId });
+    }
     return [...seen.values()].sort((a, b) => a.label.localeCompare(b.label));
-  }, [allocations, values.subjectCode]);
+  }, [allocations, values.subjectCode, values.facultyId, values.facultyName]);
 
   const set = (key) => (event) => setValues((v) => ({ ...v, [key]: event.target.value }));
 
@@ -673,7 +691,7 @@ export const TimetablePage = () => {
             : grid.error ? <ErrorState message={grid.error} onRetry={load} />
             : (
               <TimetableGrid
-                rows={grid.rows}
+                rows={displayRows}
                 periods={grid.periods}
                 canEdit={canManage}
                 onCellClick={canManage ? (day, periodNumber, startTime, endTime) => setModal({ open: true, entry: null, defaults: { day, periodNumber, startTime, endTime } }) : undefined}

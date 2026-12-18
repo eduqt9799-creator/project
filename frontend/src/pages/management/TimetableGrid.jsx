@@ -6,14 +6,14 @@
  * without a periodNumber are listed below the grid so they stay editable.
  * There is no room field anywhere — the feature is subject/faculty/period only.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { timetableApi } from '../../services/api';
 import {
-  Alert, Card, CardBody, CardHeader, ConfirmDialog, ErrorState, LoadingState,
+  Alert, Badge, Card, CardBody, CardHeader, ConfirmDialog, ErrorState, LoadingState,
   Modal, PageHeader, SelectInput, TextInput, useToast,
 } from '../../components/ui';
-import { IconRefresh, IconTrash } from '../../components/Icons';
+import { IconRefresh, IconTrash, IconUpload } from '../../components/Icons';
 import { SEMESTERS, WEEKDAY_COLUMNS, SECTIONS } from '../../config/constants';
 
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -218,6 +218,187 @@ const emptyValues = (defaults) => ({
   endTime: defaults?.endTime || '',
 });
 
+
+const readFileAsBase64 = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => {
+    const result = String(reader.result || '');
+    resolve(result.includes(',') ? result.split(',')[1] : result);
+  };
+  reader.onerror = () => reject(new Error('Could not read the selected file.'));
+  reader.readAsDataURL(file);
+});
+
+const emptyImportRow = (defaults = {}) => ({
+  day: defaults.day || 'Monday',
+  periodNumber: defaults.periodNumber || 1,
+  startTime: defaults.startTime || '',
+  endTime: defaults.endTime || '',
+  subjectCode: '',
+  subjectName: '',
+  facultyName: '',
+  facultyId: '',
+  section: defaults.section || 'A',
+  semester: defaults.semester || 1,
+  errors: [],
+  warnings: [],
+});
+
+const TimetableImportModal = ({ open, semester, section, onClose, onPublished }) => {
+  const toast = useToast();
+  const fileRef = useRef(null);
+  const [file, setFile] = useState(null);
+  const [parsing, setParsing] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState('');
+  const [rows, setRows] = useState([]);
+  const [warnings, setWarnings] = useState([]);
+  const [replaceExisting, setReplaceExisting] = useState(true);
+  const [rawText, setRawText] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setFile(null); setRows([]); setWarnings([]); setError(''); setProgress(''); setRawText('');
+    if (fileRef.current) fileRef.current.value = '';
+  }, [open]);
+
+  const onFile = (e) => {
+    const f = e.target.files?.[0];
+    setFile(f || null);
+    setError('');
+    setRows([]);
+    setWarnings([]);
+    setRawText('');
+  };
+
+  const parse = async () => {
+    if (!file) { setError('Choose a JPG, JPEG, PNG, or PDF timetable file.'); return; }
+    const allowed = ['image/jpeg', 'image/png', 'application/pdf'];
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (!allowed.includes(file.type) && !['jpg','jpeg','png','pdf'].includes(ext)) {
+      setError('Only JPG, JPEG, PNG, and PDF files are allowed.'); return;
+    }
+    if (file.size > 10 * 1024 * 1024) { setError('File exceeds the 10 MB limit.'); return; }
+    setParsing(true); setError(''); setProgress('Reading file...');
+    try {
+      const dataBase64 = await readFileAsBase64(file);
+      setProgress('Uploading and running OCR/AI extraction...');
+      const res = await timetableApi.importParse({ fileName: file.name, mimeType: file.type || '', dataBase64, semester, section });
+      const data = res.data || {};
+      setRows((data.rows || []).map((r) => ({ ...emptyImportRow({ semester, section }), ...r, errors: r.errors || [], warnings: r.warnings || [] })));
+      setWarnings(data.warnings || []);
+      setRawText(data.rawText || '');
+      setProgress('');
+      if (!(data.rows || []).length) setError('No timetable rows were detected. Add rows manually, then publish.');
+      else toast.success('Timetable extracted', (data.rows || []).length + ' row(s) ready for review.');
+    } catch (err) {
+      setError(err.message || 'Could not process the timetable file.');
+      setProgress('');
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const setRow = (index, key, value) => {
+    setRows((prev) => prev.map((r, i) => i === index ? { ...r, [key]: value, errors: [], warnings: [] } : r));
+  };
+  const addRow = () => setRows((prev) => [...prev, emptyImportRow({ semester, section, periodNumber: prev.length + 1 })]);
+  const removeRow = (index) => setRows((prev) => prev.filter((_, i) => i !== index));
+
+  const publish = async () => {
+    if (!rows.length) { setError('Add at least one timetable row before publishing.'); return; }
+    setPublishing(true); setError(''); setProgress('Validating and publishing timetable...');
+    try {
+      const payload = {
+        semester, section, replaceExisting, fileName: file?.name || '',
+        rows: rows.map((r) => ({
+          day: r.day, periodNumber: Number(r.periodNumber), startTime: r.startTime, endTime: r.endTime,
+          subjectCode: String(r.subjectCode || '').trim().toUpperCase(),
+          subjectName: String(r.subjectName || '').trim(),
+          facultyId: r.facultyId || '', facultyName: String(r.facultyName || '').trim(),
+          section, semester,
+        })),
+      };
+      const res = await timetableApi.importPublish(payload);
+      toast.success('Timetable published', res.message || 'Timetable updated.');
+      onPublished();
+    } catch (err) {
+      setError(err.message || 'Could not publish timetable.');
+      if (err.fieldErrors?.rows) setWarnings(['Server validation found issues in ' + err.fieldErrors.rows.length + ' row(s).']);
+      // if server returned evaluated rows, merge
+      setProgress('');
+    } finally {
+      setPublishing(false);
+      setProgress('');
+    }
+  };
+
+  const hasBlocking = rows.some((r) => (r.errors || []).length > 0);
+
+  return (
+    <Modal open={open} title="Upload Timetable" onClose={onClose} footer={(
+      <>
+        <button type="button" className="btn btn-secondary" onClick={onClose} disabled={parsing || publishing}>Cancel</button>
+        <button type="button" className="btn btn-secondary" onClick={parse} disabled={!file || parsing || publishing}>
+          {parsing ? <span className="spinner" /> : 'Extract timetable'}
+        </button>
+        <button type="button" className="btn btn-primary" onClick={publish} disabled={publishing || parsing || rows.length === 0}>
+          {publishing ? <span className="spinner" /> : 'Confirm & Publish'}
+        </button>
+      </>
+    )}>
+      <div className="stack">
+        {error ? <Alert tone="error">{error}</Alert> : null}
+        {progress ? <Alert tone="info">{progress}</Alert> : null}
+        <div className="tt-form-row">
+          <label className="field">
+            <span className="field-label">Timetable file (JPG, JPEG, PNG, PDF, max 10 MB)</span>
+            <input ref={fileRef} className="input" type="file" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" onChange={onFile} />
+          </label>
+        </div>
+        <label className="field" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input type="checkbox" checked={replaceExisting} onChange={(e) => setReplaceExisting(e.target.checked)} />
+          <span>Replace existing timetable for Semester {semester} Section {section} (keeps history record)</span>
+        </label>
+        {warnings.length ? <Alert tone="warning">{warnings.slice(0, 5).join(' ')}</Alert> : null}
+        {rows.length > 0 ? (
+          <div className="tt-wrap">
+            <table className="tt-table">
+              <thead><tr>
+                <th>Day</th><th>Period</th><th>Start</th><th>End</th><th>Subject Code</th><th>Subject Name</th><th>Faculty</th><th>Status</th><th></th>
+              </tr></thead>
+              <tbody>
+                {rows.map((row, index) => (
+                  <tr key={index}>
+                    <td><input className="input" value={row.day} onChange={(e) => setRow(index,'day',e.target.value)} /></td>
+                    <td><input className="input" style={{width:72}} value={row.periodNumber} onChange={(e) => setRow(index,'periodNumber',e.target.value)} /></td>
+                    <td><input className="input" style={{width:90}} value={row.startTime} onChange={(e) => setRow(index,'startTime',e.target.value)} placeholder="09:00" /></td>
+                    <td><input className="input" style={{width:90}} value={row.endTime} onChange={(e) => setRow(index,'endTime',e.target.value)} placeholder="09:50" /></td>
+                    <td><input className="input" value={row.subjectCode} onChange={(e) => setRow(index,'subjectCode',e.target.value)} /></td>
+                    <td><input className="input" value={row.subjectName} onChange={(e) => setRow(index,'subjectName',e.target.value)} /></td>
+                    <td><input className="input" value={row.facultyName} onChange={(e) => setRow(index,'facultyName',e.target.value)} /></td>
+                    <td style={{minWidth:180}}>
+                      {(row.errors || []).length ? <Badge tone="danger">Fix</Badge> : (row.warnings || []).length ? <Badge tone="warning">Check</Badge> : <Badge tone="success">Ready</Badge>}
+                      {(row.errors || []).slice(0,2).map((m,i)=><div key={i} className="muted" style={{fontSize:12}}>{m}</div>)}
+                      {!(row.errors||[]).length && (row.warnings||[]).slice(0,2).map((m,i)=><div key={i} className="muted" style={{fontSize:12}}>{m}</div>)}
+                    </td>
+                    <td><button type="button" className="btn btn-ghost btn-sm" onClick={() => removeRow(index)}>Remove</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+        <div>
+          <button type="button" className="btn btn-secondary" onClick={addRow}>Add row</button>
+        </div>
+        {hasBlocking ? <Alert tone="warning">Some rows have issues. You can still edit them before publishing; publishing will re-validate.</Alert> : null}
+        {rawText ? <details><summary className="muted">Extracted OCR text</summary><pre style={{whiteSpace:'pre-wrap', fontSize:12}}>{rawText.slice(0,6000)}</pre></details> : null}
+      </div>
+    </Modal>
+  );
+};
 const TimetableCellModal = ({ open, entry, defaults, semester, section, periods, allocations, onClose, onSaved }) => {
   const toast = useToast();
   const [values, setValues] = useState(() => emptyValues(defaults));
@@ -416,13 +597,17 @@ const TimetableCellModal = ({ open, entry, defaults, semester, section, periods,
 
 /** Admin / HOD / faculty grid with the cell editor; students get the same sheet read-only. */
 export const TimetablePage = () => {
-  const { role, isAdmin, departmentName } = useAuth();
+  const { role, isAdmin, isHod, departmentName, user } = useAuth();
   const canManage = role === 'hod' || role === 'admin' || role === 'faculty';
+  const canUpload = role === 'hod' || role === 'admin';
   const [semester, setSemester] = useState(1);
   const [section, setSection] = useState('A');
   const [grid, setGrid] = useState({ loading: true, error: '', rows: [], periods: [] });
   const [allocations, setAllocations] = useState([]);
   const [modal, setModal] = useState({ open: false, entry: null, defaults: null });
+  const [importOpen, setImportOpen] = useState(false);
+  const [history, setHistory] = useState({ loading: false, rows: [] });
+  const [showMineOnly, setShowMineOnly] = useState(role === 'faculty');
 
   const load = useCallback(async () => {
     setGrid((s) => ({ ...s, loading: true, error: '' }));
@@ -435,7 +620,19 @@ export const TimetablePage = () => {
     }
   }, [semester, section]);
 
+  const loadHistory = useCallback(async () => {
+    if (!canUpload) return;
+    setHistory((s) => ({ ...s, loading: true }));
+    try {
+      const res = await timetableApi.importHistory({ semester, section });
+      setHistory({ loading: false, rows: res.data || [] });
+    } catch {
+      setHistory({ loading: false, rows: [] });
+    }
+  }, [canUpload, semester, section]);
+
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { loadHistory(); }, [loadHistory]);
 
   useEffect(() => {
     if (!canManage) return undefined;
@@ -449,7 +646,15 @@ export const TimetablePage = () => {
   const closeAndReload = useCallback(() => {
     setModal({ open: false, entry: null, defaults: null });
     load();
-  }, [load]);
+    loadHistory();
+  }, [load, loadHistory]);
+
+  const displayRows = useMemo(() => {
+    if (!showMineOnly || role !== 'faculty') return grid.rows;
+    const myId = String(user?.profile?.facultyId || user?.facultyId || '').trim();
+    const myName = String(user?.name || '').trim().toLowerCase();
+    return (grid.rows || []).filter((r) => (myId && String(r.facultyId || '').trim() === myId) || (!myId && myName && String(r.facultyName || '').trim().toLowerCase() === myName));
+  }, [grid.rows, showMineOnly, role, user]);
 
   return (
     <>
@@ -460,7 +665,14 @@ export const TimetablePage = () => {
           <div className="tt-toolbar">
             <SelectInput label="" value={String(semester)} onChange={(e) => setSemester(Number(e.target.value))} options={SEMESTERS} />
             <SelectInput label="" value={section} onChange={(e) => setSection(e.target.value)} options={SECTIONS} />
-            <button type="button" className="btn btn-secondary" onClick={load}><IconRefresh size={16} />Refresh</button>
+            {role === 'faculty' ? (
+              <label className="field" style={{ display: 'flex', gap: 8, alignItems: 'center', margin: 0 }}>
+                <input type="checkbox" checked={showMineOnly} onChange={(e) => setShowMineOnly(e.target.checked)} />
+                <span>My periods</span>
+              </label>
+            ) : null}
+            {canUpload ? <button type="button" className="btn btn-primary" onClick={() => setImportOpen(true)}><IconUpload size={16} />Upload Timetable</button> : null}
+            <button type="button" className="btn btn-secondary" onClick={() => { load(); loadHistory(); }}><IconRefresh size={16} />Refresh</button>
           </div>
         )}
       />
@@ -492,6 +704,16 @@ export const TimetablePage = () => {
           allocations={allocations}
           onClose={closeAndReload}
           onSaved={closeAndReload}
+        />
+      ) : null}
+
+      {canUpload ? (
+        <TimetableImportModal
+          open={importOpen}
+          semester={semester}
+          section={section}
+          onClose={() => setImportOpen(false)}
+          onPublished={() => { setImportOpen(false); load(); loadHistory(); }}
         />
       ) : null}
     </>

@@ -107,6 +107,10 @@ export const IconRefresh = (p) => (
 );
 export const IconChevronLeft = (p) => (<Svg {...p}><path {...stroke} d="m14.5 6-6 6 6 6" /></Svg>);
 export const IconChevronRight = (p) => (<Svg {...p}><path {...stroke} d="m9.5 6 6 6-6 6" /></Svg>);
+export const IconUpload = (p) => (
+  <Svg {...p}><path {...stroke} d="M12 16V4m0 0 4 4m-4-4-4 4" /><path {...stroke} d="M4 20h16" /></Svg>
+);
+
 export const IconClock = (p) => (
   <Svg {...p}><circle {...stroke} cx="12" cy="12" r="8.5" /><path {...stroke} d="M12 7.5V12l3 2" /></Svg>
 );

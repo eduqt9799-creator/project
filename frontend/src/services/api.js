@@ -198,6 +198,9 @@ export const timetableApi = {
   removeEntry: (id) => http.del(`/timetable/entry/${id}`),
   /** Active subject allocations for the grid's subject/faculty pickers. */
   allocations: (params) => http.get('/timetable/allocations', params),
+  importParse: (body) => http.post('/timetable/import/parse', body),
+  importPublish: (body) => http.post('/timetable/import/publish', body),
+  importHistory: (params) => http.get('/timetable/import/history', params),
 };
 export const staffPeriodAlterationsApi = {
   list: (params) => http.get('/staff-period-alterations', params),

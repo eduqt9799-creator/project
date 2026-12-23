@@ -6,7 +6,7 @@ import {
 } from '../../services/api';
 import {
   Alert, Badge, Card, CardBody, CardHeader, ConfirmDialog, DataTable, ErrorState, LoadingState,
-  Modal, PageHeader, Pagination, PasswordInput, SearchBar, SelectInput, StatusBadge, TextArea,
+  Modal, PageHeader, Pagination, PasswordInput, FileInput, SearchBar, SelectInput, StatusBadge, TextArea,
   TextInput, useToast,
 } from '../../components/ui';
 import { IconEdit, IconPlus, IconRefresh, IconShield, IconTrash } from '../../components/Icons';
@@ -180,7 +180,7 @@ export const CrudPage = ({
   onFieldChangeRef.current = onFieldChange;
   const changeValue = useCallback((name, value) => {
     setValues((prev) => ({ ...prev, [name]: value }));
-    onFieldChangeRef.current?.(name, value);
+    onFieldChangeRef.current?.(name, value, setValues);
   }, []);
 
   /**
@@ -419,6 +419,23 @@ const FormControl = ({ field, value, error, required, onChange }) => {
         disabled={field.disabled}
         onChange={(e) => onChange(e.target.value)}
         {...common}
+      />
+    );
+  }
+  if (field.type === 'file') {
+    return (
+      <FileInput
+        label={field.label}
+        required={required}
+        error={error}
+        hint={field.hint}
+        className={field.span ? 'span-2' : ''}
+        accept={field.accept}
+        fileName={field.fileName}
+        progress={field.progress}
+        onFileChange={field.onFileChange}
+        buttonLabel={field.buttonLabel || 'Choose File'}
+        disabled={field.disabled}
       />
     );
   }
@@ -987,14 +1004,6 @@ export const SubjectAllocationPage = () => {
 
 /* --------------------------------------------------------------- materials */
 
-/**
- * Subject options for a material form.
- *
- * A faculty member may only publish for a subject allocated to them, so the
- * dropdown is built from `/materials/teachable` rather than the whole department.
- * An empty list means the HOD has not allocated any subject yet, and the backend
- * rejects the write with the same explanation.
- */
 const useTeachableSubjects = (enabled) => {
   const [subjects, setSubjects] = useState([]);
   useEffect(() => {
@@ -1009,108 +1018,180 @@ const useTeachableSubjects = (enabled) => {
   return subjects;
 };
 
+const MATERIAL_ACCEPT = '.pdf,.doc,.docx,.ppt,.pptx,.jpg,.jpeg,.png,.gif,.webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation,image/*';
+const MATERIAL_EXTS = new Set(['pdf','doc','docx','ppt','pptx','jpg','jpeg','png','gif','webp']);
+const materialExt = (name='') => { const m = String(name).trim().toLowerCase().match(/\.([a-z0-9]+)$/); return m ? m[1] : ''; };
+const isAllowedMaterialFile = (file) => {
+  if (!file) return false;
+  const ext = materialExt(file.name);
+  if (MATERIAL_EXTS.has(ext)) return true;
+  const type = String(file.type || '').toLowerCase();
+  return type.startsWith('image/') || type === 'application/pdf';
+};
+
 export const MaterialsPage = () => {
   const { isAdmin, role, departmentName } = useAuth();
   const permissions = usePermissions();
   const toast = useToast();
   const departments = useDepartmentOptions(isAdmin);
   const canManage = permissions.canManageAcademics;
-  const teachable = useTeachableSubjects(canManage);
-  // A faculty member uploads against one of their allocated subjects; the admin
-  // and HOD may post department-wide material for any subject.
-  const subjectOptions = (
-    role === 'faculty'
-      ? teachable.map((s) => ({ value: s.subjectCode, label: `${s.subjectCode} · ${s.subjectName} (Sem ${s.semester})` }))
-      : []
-  );
+  const teachable = useTeachableSubjects(canManage && role === 'faculty');
+  const subjectOptions = role === 'faculty'
+    ? teachable.map((s) => ({ value: s.subjectCode, label: `${s.subjectCode} - ${s.subjectName} (Sem ${s.semester})` }))
+    : [];
 
-  const saveFromForm = async (values) => {
-    const payload = {
-      title: values.title,
-      description: values.description,
-      subjectCode: String(values.subjectCode || '').toUpperCase(),
-      semester: Number(values.semester),
-      visibility: values.visibility || 'all',
-      fileUrl: values.fileUrl,
-      fileName: values.fileName,
-      departmentId: isAdmin ? values.departmentId : undefined,
-    };
-    await materialsApi.create(payload);
-    toast.success('Material created');
+  const [params, setParams] = useState({ search: '', semester: '', departmentId: '', page: 1, limit: 50 });
+  const [state, setState] = useState({ loading: true, error: '', rows: [], pagination: null });
+  const [editing, setEditing] = useState(null);
+  const [values, setValues] = useState({});
+  const [formErrors, setFormErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(null);
+  const [file, setFile] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const requestId = useRef(0);
+
+  const load = useCallback(async () => {
+    setState((s) => ({ ...s, loading: true, error: '' }));
+    const ticket = ++requestId.current;
+    try {
+      const res = await materialsApi.list(params);
+      if (ticket !== requestId.current) return;
+      setState({ loading: false, error: '', rows: res.data || [], pagination: res.pagination || null });
+    } catch (error) {
+      if (ticket !== requestId.current) return;
+      setState({ loading: false, error: error.message, rows: [], pagination: null });
+    }
+  }, [params]);
+
+  useEffect(() => { load(); }, [load]);
+  const setParam = (key, value) => setParams((p) => ({ ...p, [key]: value, page: key === 'page' ? value : 1 }));
+
+  const openCreate = () => { setEditing('new'); setValues({ visibility: 'all', semester: '' }); setFormErrors({}); setFile(null); setUploadProgress(null); };
+  const openEdit = (row) => {
+    setEditing(row);
+    setValues({
+      title: row.title || '', description: row.description || '', subjectCode: row.subjectCode || '',
+      semester: row.semester ?? '', visibility: row.visibility || 'all', departmentId: row.departmentId || '',
+      fileName: row.fileName || '', fileId: row.fileId || '', mimeType: row.mimeType || '', fileSize: row.fileSize || '',
+    });
+    setFormErrors({}); setFile(null); setUploadProgress(null);
+  };
+  const close = () => { if (saving) return; setEditing(null); setFormErrors({}); setFile(null); setUploadProgress(null); };
+
+  const validateForm = (isCreate) => {
+    const errors = {};
+    if (!String(values.title || '').trim()) errors.title = 'Enter a title';
+    if (!String(values.subjectCode || '').trim()) errors.subjectCode = role === 'faculty' ? 'Select a subject' : 'Enter a subject code';
+    const sem = Number(values.semester);
+    if (!Number.isFinite(sem) || sem < 1 || sem > 10) errors.semester = 'Semester must be between 1 and 10';
+    if (isAdmin && !String(values.departmentId || '').trim()) errors.departmentId = 'Select a department';
+    if (isCreate && !file) errors.file = 'Choose a file to upload';
+    if (file && !isAllowedMaterialFile(file)) errors.file = 'Only PDF, DOC, DOCX, PPT, PPTX, and image files are allowed';
+    if (file && file.size > 15 * 1024 * 1024) errors.file = 'File exceeds the 15 MB limit';
+    return errors;
+  };
+
+  const submit = async (event) => {
+    event.preventDefault();
+    const isCreate = editing === 'new';
+    const errors = validateForm(isCreate);
+    setFormErrors(errors);
+    if (Object.keys(errors).length) return;
+    setSaving(true);
+    try {
+      let filePayload = {};
+      if (file) {
+        setUploadProgress(0);
+        const uploaded = await materialsApi.upload(file, (pct) => setUploadProgress(pct));
+        const data = uploaded?.data || uploaded || {};
+        filePayload = { fileId: data.fileId || '', fileName: data.fileName || file.name, mimeType: data.mimeType || file.type || '', fileSize: data.fileSize || file.size || 0 };
+        setUploadProgress(100);
+      } else if (!isCreate) {
+        filePayload = { fileId: values.fileId || editing?.fileId || '', fileName: values.fileName || editing?.fileName || '', mimeType: values.mimeType || editing?.mimeType || '', fileSize: values.fileSize || editing?.fileSize || '' };
+      }
+      const payload = { title: String(values.title || '').trim(), description: String(values.description || '').trim(), subjectCode: String(values.subjectCode || '').trim().toUpperCase(), semester: Number(values.semester), visibility: values.visibility || 'all', ...filePayload };
+      if (isAdmin) payload.departmentId = values.departmentId;
+      if (isCreate) { await materialsApi.create(payload); toast.success('Material uploaded', 'The study material was saved.'); }
+      else { await materialsApi.update(editing?.materialId || editing?.id, payload); toast.success('Material updated', 'Your changes were saved.'); }
+      close(); await load();
+    } catch (error) {
+      if (error.fieldErrors) setFormErrors((prev) => ({ ...prev, ...error.fieldErrors }));
+      toast.error(error.message || (isCreate ? 'Could not upload material' : 'Could not update material'), error.status ? `API ${error.status}` : undefined);
+    } finally { setSaving(false); setUploadProgress((p) => (p === 100 ? p : null)); }
+  };
+
+  const confirmDelete = async () => {
+    setSaving(true);
+    try { await materialsApi.remove(deleting?.materialId || deleting?.id); toast.success('Material removed'); setDeleting(null); await load(); }
+    catch (error) { toast.error('Could not remove material', error.message); }
+    finally { setSaving(false); }
+  };
+
+  const download = async (row) => {
+    try { await materialsApi.download(row.materialId || row.id, row.fileName || 'material'); }
+    catch (error) { toast.error('Could not download file', error.message); }
   };
 
   return (
-    <CrudPage
-      title="Study Materials"
-      subtitle={
-        isAdmin
-          ? 'Materials for all departments. File URLs must point to real stored files.'
-          : role === 'faculty'
-            ? 'Materials for the subjects allocated to you. Ask your HOD if a subject is missing.'
-            : `Materials for ${departmentName || 'your department'}.`
-      }
-      rowKey="materialId"
-      canCreate={canManage}
-      canEdit={canManage}
-      canDelete={canManage}
-      emptyTitle="No materials available."
-      searchPlaceholder="Search title or subject"
-      addLabel="Add material"
-      resource={{
-        label: 'Material',
-        idField: 'materialId',
-        list: (params) => materialsApi.list({ ...params, limit: 50 }),
-        create: async (body) => { await saveFromForm(body); },
-        update: (id, body) => materialsApi.update(id, {
-          title: body.title, description: body.description, subjectCode: body.subjectCode,
-          semester: Number(body.semester), visibility: body.visibility, fileUrl: body.fileUrl, fileName: body.fileName,
-        }),
-        remove: (id) => materialsApi.remove(id),
-      }}
-      columns={[
-        { key: 'title', header: 'Title', render: (r) => <span className="strong">{r.title}</span> },
-        { key: 'subjectCode', header: 'Subject', render: (r) => <span className="mono">{r.subjectCode}</span> },
-        { key: 'semester', header: 'Semester', className: 'num' },
-        { key: 'facultyName', header: 'Faculty', render: (r) => r.facultyName || r.uploadedBy || '—' },
-        ...(role === 'faculty' ? [] : [{ key: 'visibility', header: 'Visibility', render: (r) => <Badge tone={r.visibility === 'all' ? 'info' : 'neutral'}>{r.visibility || 'all'}</Badge> }]),
-        { key: 'createdAt', header: 'Date', render: (r) => (r.createdAt ? new Date(r.createdAt).toLocaleDateString() : '—') },
-        {
-          key: 'fileUrl',
-          header: 'File',
-          render: (r) => (r.fileUrl
-            ? <a className="btn btn-ghost btn-sm" href={r.fileUrl} target="_blank" rel="noreferrer">Open</a>
-            : <span className="muted">No file</span>),
-        },
-      ]}
-      filters={[
-        { name: 'semester', label: 'Semester', options: SEMESTERS },
-        ...(isAdmin ? [{ name: 'departmentId', label: 'Department', options: departments.map((d) => ({ value: d.departmentId, label: d.departmentName })) }] : []),
-      ]}
-      formFields={[
-        { name: 'title', label: 'Material Title', required: true, rules: RULES.title, requiredOnCreate: true, span: true },
-        { name: 'description', label: 'Description', type: 'textarea', span: true, rules: RULES.description },
-        {
-          name: 'subjectCode', label: 'Subject', required: true, rules: RULES.subjectCode, requiredOnCreate: true,
-          type: role === 'faculty' ? 'select' : 'text',
-          placeholder: role === 'faculty' ? undefined : 'e.g. CS3A',
-          options: role === 'faculty' ? subjectOptions : undefined,
-          hint: role === 'faculty' && teachable.length === 0 ? 'You have no allocated subjects yet. Ask your HOD to allocate one.' : undefined,
-        },
-        { name: 'semester', label: 'Semester', type: 'number', required: true, min: 1, max: 10, rules: RULES.semester, requiredOnCreate: true },
-        { name: 'visibility', label: 'Visibility', type: 'select', options: [
-          { value: 'all', label: 'All (students + staff)' },
-          { value: 'students', label: 'Students only' },
-          { value: 'faculty', label: 'Faculty only' },
-          { value: 'hod', label: 'Staff only (HOD + faculty)' },
-        ] },
-        { name: 'fileUrl', label: 'File URL', span: true, rules: RULES.fileUrl, placeholder: 'https://drive.google.com/...' },
-        { name: 'fileName', label: 'File Name', span: true, rules: RULES.description, placeholder: 'e.g. unit-1-notes.pdf' },
-        ...(isAdmin ? [{
-          name: 'departmentId', label: 'Department', type: 'select', required: true, requiredOnCreate: true, rules: RULES.departmentId,
-          options: departments.map((d) => ({ value: d.departmentId, label: `${d.departmentCode} · ${d.departmentName}` })),
-        }] : []),
-      ]}
-    />
+    <>
+      <PageHeader
+        title="Study Materials"
+        subtitle={isAdmin ? 'Upload and manage study materials for all departments.' : role === 'faculty' ? 'Upload materials for the subjects allocated to you. Ask your HOD if a subject is missing.' : `Materials for ${departmentName || 'your department'}.`}
+        actions={canManage ? <button type="button" className="btn btn-primary" onClick={openCreate}><IconPlus size={16} />Add material</button> : null}
+      />
+      <Card>
+        <CardHeader title="Materials list" actions={(<div className="filterbar">
+          <div style={{ minWidth: 230 }}><SearchBar value={params.search || ''} onChange={(v) => setParam('search', v)} placeholder="Search title or subject" /></div>
+          <SelectInput label="Semester" value={params.semester || ''} onChange={(e) => setParam('semester', e.target.value)} placeholder="All semesters" options={SEMESTERS} />
+          {isAdmin ? <SelectInput label="Department" value={params.departmentId || ''} onChange={(e) => setParam('departmentId', e.target.value)} placeholder="All departments" options={departments.map((d) => ({ value: d.departmentId, label: d.departmentName }))} /> : null}
+        </div>)} />
+        <CardBody tight>
+          {state.loading ? <LoadingState label="Loading materials..." /> : state.error ? <ErrorState message={state.error} onRetry={load} /> : (
+            <DataTable rows={state.rows} keyField="materialId" emptyTitle="No materials available." columns={[
+              { key: 'title', header: 'Title', render: (r) => <span className="strong">{r.title}</span> },
+              { key: 'subjectCode', header: 'Subject', render: (r) => <span className="mono">{r.subjectCode}</span> },
+              { key: 'semester', header: 'Semester', className: 'num' },
+              { key: 'facultyName', header: 'Faculty', render: (r) => r.facultyName || r.uploadedBy || '-' },
+              ...(role === 'faculty' ? [] : [{ key: 'visibility', header: 'Visibility', render: (r) => <Badge tone={r.visibility === 'all' ? 'info' : 'neutral'}>{r.visibility || 'all'}</Badge> }]),
+              { key: 'fileName', header: 'File', render: (r) => r.fileName || (r.fileId ? 'Attached file' : '-') },
+              { key: 'createdAt', header: 'Date', render: (r) => (r.createdAt ? new Date(r.createdAt).toLocaleDateString() : '-') },
+              { key: '__actions', header: 'Actions', className: 'actions', render: (r) => (
+                <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+                  {r.fileId ? <button type="button" className="btn btn-ghost btn-sm" onClick={() => download(r)}>Download</button> : <span className="muted">No file</span>}
+                  {canManage ? <button type="button" className="icon-btn" onClick={() => openEdit(r)} aria-label="Edit material" title="Edit"><IconEdit size={17} /></button> : null}
+                  {canManage ? <button type="button" className="icon-btn danger" onClick={() => setDeleting(r)} aria-label="Delete material" title="Delete"><IconTrash size={17} /></button> : null}
+                </div>
+              ) },
+            ]} />
+          )}
+        </CardBody>
+        <Pagination pagination={state.pagination} onPageChange={(page) => setParam('page', page)} />
+      </Card>
+
+      <Modal open={editing !== null} title={editing === 'new' ? 'Add material' : 'Edit material'} onClose={close} footer={(<>
+        <button type="button" className="btn btn-secondary" onClick={close} disabled={saving}>Cancel</button>
+        <button type="submit" form="material-form" className="btn btn-primary" disabled={saving}>{saving ? <span className="spinner" /> : null}{editing === 'new' ? 'Upload material' : 'Save changes'}</button>
+      </>)}>
+        <form id="material-form" onSubmit={submit} noValidate>
+          <div className="form-grid">
+            <TextInput label="Material Title" required value={values.title || ''} error={formErrors.title} className="span-2" onChange={(e) => setValues((p) => ({ ...p, title: e.target.value }))} />
+            <TextArea label="Description" value={values.description || ''} error={formErrors.description} className="span-2" onChange={(e) => setValues((p) => ({ ...p, description: e.target.value }))} />
+            {role === 'faculty' ? (
+              <SelectInput label="Subject" required value={values.subjectCode || ''} error={formErrors.subjectCode} placeholder={subjectOptions.length ? 'Select a subject' : 'No allocated subjects'} options={subjectOptions} hint={teachable.length === 0 ? 'You have no allocated subjects yet. Ask your HOD to allocate one.' : undefined} onChange={(e) => setValues((p) => ({ ...p, subjectCode: e.target.value }))} />
+            ) : (
+              <TextInput label="Subject Code" required value={values.subjectCode || ''} error={formErrors.subjectCode} placeholder="e.g. CS3351" onChange={(e) => setValues((p) => ({ ...p, subjectCode: e.target.value.toUpperCase() }))} />
+            )}
+            <TextInput label="Semester" type="number" min={1} max={10} required value={values.semester ?? ''} error={formErrors.semester} onChange={(e) => setValues((p) => ({ ...p, semester: e.target.value }))} />
+            <SelectInput label="Visibility" value={values.visibility || 'all'} onChange={(e) => setValues((p) => ({ ...p, visibility: e.target.value }))} options={[{ value: 'all', label: 'All (students + staff)' }, { value: 'students', label: 'Students only' }, { value: 'faculty', label: 'Faculty only' }, { value: 'hod', label: 'Staff only (HOD + faculty)' }]} />
+            {isAdmin ? <SelectInput label="Department" required value={values.departmentId || ''} error={formErrors.departmentId} options={departments.map((d) => ({ value: d.departmentId, label: `${d.departmentCode} - ${d.departmentName}` }))} onChange={(e) => setValues((p) => ({ ...p, departmentId: e.target.value }))} /> : null}
+            <FileInput label={editing === 'new' ? 'Study Material File' : 'Replace File (optional)'} required={editing === 'new'} error={formErrors.file} className="span-2" accept={MATERIAL_ACCEPT} fileName={file?.name || (!file && values.fileName ? values.fileName : '')} progress={uploadProgress} buttonLabel="Choose File" disabled={saving} hint="Allowed: PDF, DOC, DOCX, PPT, PPTX, and image files (max 15 MB)." onFileChange={(f) => { setFile(f); setFormErrors((p) => ({ ...p, file: '' })); if (f) setUploadProgress(null); }} />
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmDialog open={Boolean(deleting)} title="Remove material" message={<>Remove <strong>{deleting?.title || 'this material'}</strong>? This removes the material record.</>} confirmLabel="Remove" loading={saving} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
+    </>
   );
 };
 
@@ -1244,17 +1325,19 @@ const EXAM_TYPE_OPTIONS = [
 const examTypeLabel = (value) => EXAM_TYPE_OPTIONS.find((o) => o.value === String(value || '').toLowerCase().replace(/_(examination)$/, ''))?.label || String(value || '');
 
 const examNumberOptions = (type, custom = []) => {
-  const prefix = type === 'internal' ? 'Internal' : type === 'model' ? 'Model' : 'Class Test';
-  const fixed = ['1', '2', '3'].map((n) => ({ value: n.toUpperCase(), label: `${prefix} ${n}` }));
-  if (type !== 'class_test') return fixed;
-  const seen = new Set(fixed.map((o) => o.value));
-  custom.forEach((row) => {
-    const value = String(row.examNumber || '').trim().toUpperCase();
+  const t = String(type || 'internal').toLowerCase().replace(/_(examination)$/, '');
+  const prefix = t === 'internal' ? 'Internal' : t === 'model' ? 'Model' : 'Class Test';
+  const base = ['1', '2', '3', '4', '5'];
+  const options = base.map((n) => ({ value: n, label: `${prefix} ${n}` }));
+  if (t !== 'class_test') return options;
+  const seen = new Set(options.map((o) => o.value));
+  (custom || []).forEach((row) => {
+    const value = String(row.examNumber || row || '').trim().toUpperCase();
     if (!value || seen.has(value)) return;
     seen.add(value);
-    fixed.push({ value, label: `Class Test ${value}` });
+    options.push({ value, label: `Class Test ${value}` });
   });
-  return fixed;
+  return options;
 };
 
 const ExamNumberOptionsManager = ({ canManage }) => {
@@ -1363,6 +1446,12 @@ export const ExamsPage = () => {
         fieldOptionsFor={fieldOptionsFor}
         listParams={role === 'faculty' ? { publishStatus: 'published' } : {}}
         defaultValues={{ examType: 'internal', examNumber: '1', startTime: '10:00', endTime: '12:00', publishStatus: 'draft' }}
+        onFieldChange={(name, _value, setVals) => {
+          if (name === 'examType') {
+            setVals((prev) => ({ ...prev, examNumber: '' }));
+            setTimeout(() => setVals((prev) => ({ ...prev, examNumber: '1' })), 0);
+          }
+        }}
         resource={{
           label: 'Exam',
           idField: 'examId',

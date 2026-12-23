@@ -4,7 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { dashboardApi, departmentsApi, reportsApi, reportColumnLabel } from '../../services/api';
 import {
   Alert, Badge, Card, CardBody, CardHeader, DataTable, EmptyState, ErrorState, Grid,
-  LoadingState, PageHeader, ProgressBar, SearchBar, SelectInput, StatCard, StatusBadge,
+  LoadingState, Modal, PageHeader, ProgressBar, SearchBar, SelectInput, StatCard, StatusBadge,
   TextInput, useToast,
 } from '../../components/ui';
 import { IconDownload, IconRefresh, IconUsers } from '../../components/Icons';
@@ -293,6 +293,7 @@ export const ReportsPage = () => {
   const toast = useToast();
   const { isAdmin } = useAuth();
   const [catalogue, setCatalogue] = useState([]);
+  const [catalogueError, setCatalogueError] = useState('');
   const [report, setReport] = useState('');
   const [filters, setFilters] = useState(REPORT_FILTERS_DEFAULT);
   const [preview, setPreview] = useState({ loading: false, error: '', rows: [], columns: [], total: 0, page: 1, pages: 1, limit: 25, idField: 'id' });
@@ -301,7 +302,25 @@ export const ReportsPage = () => {
   const [selected, setSelected] = useState(null);
   const requestId = useRef(0);
 
-  useEffect(() => { let cancelled = false; reportsApi.catalogue().then((res) => { if (cancelled) return; const list = res.data || []; setCatalogue(list); if (list.length) setReport((c) => c || list[0].key); }).catch((error) => { if (!cancelled) toast.error('Could not load reports', error.message); }); return () => { cancelled = true; }; }, [toast]);
+  useEffect(() => {
+    let cancelled = false;
+    setCatalogueError('');
+    reportsApi.catalogue()
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.data || [];
+        setCatalogue(list);
+        if (list.length) setReport((c) => c || list[0].key);
+        if (!list.length) setCatalogueError('No reports are available for this account.');
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        const message = error.message || 'Could not load reports.';
+        setCatalogueError(message);
+        toast.error('Could not load reports', message);
+      });
+    return () => { cancelled = true; };
+  }, [toast]);
   const definition = useMemo(() => catalogue.find((c) => c.key === report) || null, [catalogue, report]);
   const activeParams = useMemo(() => { const out = {}; Object.entries(filters).forEach(([k, v]) => { if (v && v !== 'all') out[k] = v; }); if (!isAdmin) delete out.departmentId; return out; }, [filters, isAdmin]);
   useEffect(() => { setPage(1); }, [report, JSON.stringify(activeParams)]);

@@ -68,6 +68,13 @@ const REPORTS = {
     columns: ['materialId','materialTitle','subjectName','subjectCode','uploadedBy','facultyName','semester','section','fileName','fileType','uploadedAt','lastUpdatedAt','publicationStatus','fileUrl'],
     sort: (a,b)=>String(b.uploadedAt||b.uploadedDate||'').localeCompare(String(a.uploadedAt||a.uploadedDate||'')) || String(b.materialId||'').localeCompare(String(a.materialId||'')),
   },
+  exams: {
+    label: 'Exam Reports',
+    idField: 'examId',
+    timestampField: 'updatedAt',
+    columns: ['examId','examName','examType','examNumber','subjectName','subjectCode','semester','date','startTime','endTime','duration','room','publishStatus','examDetails','updatedAt'],
+    sort: (a,b)=>String(b.date||'').localeCompare(String(a.date||'')) || String(a.startTime||'').localeCompare(String(b.startTime||'')) || String(b.examId||'').localeCompare(String(a.examId||'')),
+  },
 };
 
 const DATE_BEARING = new Set(['attendance', 'assignments', 'exams', 'letters', 'timetable', 'students', 'faculty', 'materials']);
@@ -298,6 +305,29 @@ const dataFor = {
       rejectionReason: r.facultyRemarks || r.hodRemarks || r.rejectionReason || '',
       _ts: tsOf(r.submittedAt || r.createdAt),
       _id: String(r.letterRequestId || r.letterId || ''),
+    }));
+  },
+  exams: async () => {
+    const rows = await dataService.exams().catch(() => []);
+    return rows.map((r) => ({
+      ...r,
+      examId: r.examId || '',
+      examName: r.examName || [r.examType, r.examNumber].filter(Boolean).join(' '),
+      examType: r.examType || '',
+      examNumber: r.examNumber || '',
+      subjectName: r.subjectName || '',
+      subjectCode: r.subjectCode || '',
+      semester: r.semester || '',
+      date: fmtDate(r.date),
+      startTime: fmtTime(r.startTime),
+      endTime: fmtTime(r.endTime),
+      duration: r.duration || '',
+      room: r.room || '',
+      publishStatus: String(r.publishStatus || r.status || 'draft'),
+      examDetails: r.examDetails || '',
+      updatedAt: fmtDateTime(r.updatedAt || r.createdAt),
+      _ts: tsOf(r.updatedAt || r.createdAt || r.date),
+      _id: String(r.examId || ''),
     }));
   },
 };

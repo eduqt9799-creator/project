@@ -18,6 +18,7 @@ const STATUS = {
   SUBMITTED: 'SUBMITTED',
   MISSED: 'MISSED',
   CORRECTION_PENDING: 'CORRECTION_PENDING',
+  CORRECTION_APPROVED: 'CORRECTION_APPROVED',
   CORRECTED: 'CORRECTED',
   CANCELLED: 'CANCELLED',
 };
@@ -135,6 +136,7 @@ const dayFor = (dateStr) => {
 const correctionLabel = (record) => {
   const status = upper(record && record.submissionStatus);
   if (status === STATUS.CORRECTION_PENDING) return 'Correction pending';
+  if (status === STATUS.CORRECTION_APPROVED) return 'Correction approved';
   if (status === STATUS.CORRECTED) return 'Correction approved';
   if (status === STATUS.MISSED && trim(record && record.correctionDecisionReason)) return 'Correction rejected';
   return trim(record && record.correctionReason) ? 'Correction requested' : '';
@@ -192,6 +194,19 @@ const normalizeRecord = (row) => {
     correctedByName: trim(row.correctedByName),
     correctedAt: trim(row.correctedAt),
     originalStatus: upper(row.originalStatus),
+    correctionRequestBy: trim(row.correctionRequestBy),
+    correctionRequestByName: trim(row.correctionRequestByName),
+    correctionRequestedAt: trim(row.correctionRequestedAt),
+    correctionApprovedBy: trim(row.correctionApprovedBy),
+    correctionApprovedByName: trim(row.correctionApprovedByName),
+    correctionApprovedAt: trim(row.correctionApprovedAt),
+    correctionApprovedFacultyId: trim(row.correctionApprovedFacultyId),
+    correctionApprovedFacultyName: trim(row.correctionApprovedFacultyName),
+    correctionAuthorizedRegisterNumbers: trim(row.correctionAuthorizedRegisterNumbers),
+    correctionRemarks: trim(row.correctionRemarks),
+    originalAttendanceJson: trim(row.originalAttendanceJson),
+    correctedAttendanceJson: trim(row.correctedAttendanceJson),
+    correctionEditUsedAt: trim(row.correctionEditUsedAt),
   };
 };
 
@@ -207,7 +222,13 @@ const isCancelled = (row) => ['inactive', 'cancelled', 'canceled', 'suspended'].
 
 const statusFor = (record, now = new Date(), settings = DEFAULT_SETTINGS) => {
   const raw = upper(record.submissionStatus);
-  if (raw === STATUS.CANCELLED || raw === STATUS.SUBMITTED || raw === STATUS.CORRECTED || raw === STATUS.CORRECTION_PENDING) return raw;
+  if (
+    raw === STATUS.CANCELLED
+    || raw === STATUS.SUBMITTED
+    || raw === STATUS.CORRECTED
+    || raw === STATUS.CORRECTION_PENDING
+    || raw === STATUS.CORRECTION_APPROVED
+  ) return raw;
   if (raw === STATUS.MISSED) return STATUS.MISSED;
   const start = startFor(record);
   const deadline = deadlineOf(record, settings);
@@ -229,6 +250,10 @@ const present = (record, now = new Date(), settings = DEFAULT_SETTINGS) => {
     periodLabel: record.periodNumber ? `Period ${record.periodNumber}` : '',
     correctionStatus: correctionLabel({ ...record, submissionStatus: status }),
     isMissed: status === STATUS.MISSED,
+    canRequestCorrection: status === STATUS.MISSED,
+    canApplyApprovedCorrection:
+      status === STATUS.CORRECTION_APPROVED
+      && Boolean(trim(record.correctionApprovedFacultyId)),
     isActionable: status === STATUS.OPEN || status === STATUS.UPCOMING,
     deadlineLabel: deadline ? istLabel(deadline.toISOString()) : '',
     startLabel: record.attendanceDate && record.scheduledStartTime ? `${record.attendanceDate} ${record.scheduledStartTime}` : '',
@@ -1158,6 +1183,9 @@ const submitPeriod = async ({ record, entries, user, actor }) => {
     if (status === STATUS.CORRECTION_PENDING) {
       throw conflict('A correction request for this period is awaiting approval.');
     }
+    if (status === STATUS.CORRECTION_APPROVED) {
+      throw conflict('This correction has been approved by HOD. Use the approved correction action to apply it once.');
+    }
   }
 
   const start = startFor(record);
@@ -1238,33 +1266,66 @@ const requestCorrection = async ({ record, reason, entries, user, actor }) => {
   const text = trim(reason);
   if (text.length < 3) throw badRequest('A correction reason is required.', { reason: 'Please explain the correction' });
   const persisted = await persistMissedIfNeeded(record, actor);
-  if (persisted.status !== STATUS.MISSED) {
-    throw badRequest('Corrections can only be requested for a missed period.');
-  }
   const current = persisted.record;
+  const status = upper(current.submissionStatus);
+  const allowed = new Set([STATUS.MISSED, STATUS.SUBMITTED, STATUS.CORRECTED]);
+  if (!allowed.has(status)) {
+    if (status === STATUS.CORRECTION_PENDING) throw conflict('A correction request for this period is already pending HOD approval.');
+    if (status === STATUS.CORRECTION_APPROVED) throw conflict('This correction was already approved. Apply the approved correction.');
+    throw badRequest('Corrections can only be requested for submitted or missed attendance records.');
+  }
+  if (trim(current.correctionEditUsedAt)) {
+    throw conflict('This attendance correction has already been used. Submit a new request if needed.');
+  }
   const { subject, sortedEntries, faculty } = await validateEntries(current, entries, user);
+  const requester = faculty || await resolveFacultyRow(user);
+  if (!requester || !trim(requester.facultyId)) {
+    throw forbidden('No faculty record is linked to your account. Please contact your HOD.');
+  }
+  const owner = current.facultyId && trim(current.facultyId) === trim(requester.facultyId);
+  if (!owner) {
+    const mine = await allocationsFor(requester, current.semester);
+    const allocated = (mine || []).find((row) => upper(row.subjectCode) === upper(current.subjectCode));
+    if (!allocated) throw forbidden('Only the assigned faculty member can request correction for this period.');
+  }
+  const requestedAt = nowIso();
+  const authorized = sortedEntries.map((e) => upper(e.registerNumber)).filter(Boolean);
   const updated = await updateRecord(
     current,
     {
       submissionStatus: STATUS.CORRECTION_PENDING,
-      originalStatus: STATUS.MISSED,
+      originalStatus: status,
       correctionReason: text,
       pendingAttendanceJson: JSON.stringify(sortedEntries),
       correctionDecisionReason: '',
+      correctionRemarks: '',
       correctedBy: '',
       correctedByName: '',
       correctedAt: '',
-      updatedAt: nowIso(),
+      correctionRequestBy: user.userId,
+      correctionRequestByName: user.name || trim(requester.name) || user.email || '',
+      correctionRequestedAt: requestedAt,
+      correctionApprovedBy: '',
+      correctionApprovedByName: '',
+      correctionApprovedAt: '',
+      correctionApprovedFacultyId: '',
+      correctionApprovedFacultyName: '',
+      correctionAuthorizedRegisterNumbers: JSON.stringify(authorized),
+      originalAttendanceJson: '',
+      correctedAttendanceJson: '',
+      correctionEditUsedAt: '',
+      updatedAt: requestedAt,
     },
     actor
   );
   await recordAudit({
     record: updated,
     action: 'correction_requested',
-    previousStatus: STATUS.MISSED,
+    previousStatus: status,
     newStatus: STATUS.CORRECTION_PENDING,
     user,
     reason: text,
+    detail: JSON.stringify({ requestedBy: trim(requester.facultyId), requestedByName: trim(requester.name), authorizedStudents: authorized, requestedCount: authorized.length, requestedAt }),
     actor,
   });
 
@@ -1281,94 +1342,264 @@ const requestCorrection = async ({ record, reason, entries, user, actor }) => {
   );
   await flushNotifications(index, actor);
 
-  return { record: present(updated, new Date(), persisted.settings), entries: sortedEntries, faculty };
+  return { record: present(updated, new Date(), persisted.settings), entries: sortedEntries, faculty: requester };
 };
+
+const parseJsonArray = (value) => {
+  try {
+    const parsed = JSON.parse(trim(value) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+};
+
+const approvedRegisterSet = (record) => new Set(parseJsonArray(record.correctionAuthorizedRegisterNumbers).map((v) => upper(v)).filter(Boolean));
 
 const decideCorrection = async ({ record, decision, reason, user, actor }) => {
   const choice = trim(decision).toLowerCase();
   if (!['approve', 'approved', 'reject', 'rejected'].includes(choice)) {
     throw badRequest('Decision must be approve or reject.', { decision: 'Choose approve or reject' });
   }
-  const text = trim(reason);
-  if (text.length < 3) throw badRequest('A decision reason is required.', { reason: 'Please explain the decision' });
+  const text = trim(reason); // optional remarks
 
   const current = normalizeRecord(record);
   if (current.submissionStatus !== STATUS.CORRECTION_PENDING) {
     throw badRequest('This period has no pending correction request.');
   }
 
-  let entries = [];
-  try {
-    entries = JSON.parse(current.pendingAttendanceJson || '[]');
-  } catch (error) {
-    entries = [];
-  }
-  if (!Array.isArray(entries) || !entries.length) {
+  const entries = parseJsonArray(current.pendingAttendanceJson);
+  if (!entries.length) {
     throw badRequest('The stored correction request is incomplete. Ask the faculty member to submit it again.');
   }
 
   const approved = choice === 'approve' || choice === 'approved';
+  const approvedAt = nowIso();
+  const requesterFacultyId = trim(current.correctionRequestBy ? current.correctionApprovedFacultyId : '') || trim(current.facultyId);
+  // requester is the faculty who submitted request; lock to that faculty.
+  let requestFacultyId = trim(current.correctionApprovedFacultyId);
+  if (!requestFacultyId) {
+    // find by request user/faculty context from stored name? fallback to record faculty/owner in entries context
+    requestFacultyId = trim(current.facultyId);
+  }
+  // Resolve requesting faculty (the only account allowed to use the one-time correction edit).
+  const users = await dataService.users().catch(() => []);
+  const facultyRows = await dataService.faculty().catch(() => []);
+  const requesterUser = (users || []).find((u) => trim(u.userId) === trim(current.correctionRequestBy));
+  let requesterFaculty = null;
+  if (requesterUser) {
+    const byId = trim(requesterUser.facultyId);
+    requesterFaculty = (facultyRows || []).find((f) => byId && trim(f.facultyId) === byId)
+      || (facultyRows || []).find((f) => trim(f.email).toLowerCase() && trim(f.email).toLowerCase() === trim(requesterUser.email).toLowerCase())
+      || null;
+  }
+  if (!requesterFaculty && trim(current.correctionRequestByName)) {
+    requesterFaculty = (facultyRows || []).find((f) => trim(f.name).toLowerCase() === trim(current.correctionRequestByName).toLowerCase()) || null;
+  }
+  const approvedFacultyId = trim((requesterFaculty && requesterFaculty.facultyId) || current.correctionApprovedFacultyId || current.facultyId);
+  const approvedFacultyName = trim((requesterFaculty && requesterFaculty.name) || current.correctionRequestByName || current.facultyName);
+  if (approved && !approvedFacultyId) {
+    throw badRequest('Could not identify the requesting faculty for this correction. Ask the faculty to resubmit the request.');
+  }
+
   if (approved) {
-    const { subject, sortedEntries, faculty } = await validateEntries(current, entries, null);
-    const owner = faculty || { facultyId: current.facultyId, name: current.facultyName };
-    await saveAttendance(current, sortedEntries, subject, owner, actor);
+    // Validate requested entries belong to this record scope (no save yet).
+    await validateEntries(current, entries, null);
     const updated = await updateRecord(
       current,
       {
-        submissionStatus: STATUS.CORRECTED,
-        actualSubmissionTime: nowIso(),
+        submissionStatus: STATUS.CORRECTION_APPROVED,
         correctionDecisionReason: text,
-        correctedBy: user.userId,
-        correctedByName: user.name || user.email || '',
-        correctedAt: nowIso(),
-        updatedAt: nowIso(),
+        correctionRemarks: text,
+        correctedBy: '',
+        correctedByName: '',
+        correctedAt: '',
+        correctionApprovedBy: user.userId,
+        correctionApprovedByName: user.name || user.email || '',
+        correctionApprovedAt: approvedAt,
+        correctionApprovedFacultyId: approvedFacultyId,
+        correctionApprovedFacultyName: approvedFacultyName,
+        correctionAuthorizedRegisterNumbers: JSON.stringify(entries.map((e) => upper(e.registerNumber)).filter(Boolean)),
+        originalAttendanceJson: '',
+        correctedAttendanceJson: '',
+        correctionEditUsedAt: '',
+        updatedAt: approvedAt,
       },
       actor
     );
-    await recordAudit({ record: updated, action: 'correction_approved', previousStatus: STATUS.CORRECTION_PENDING, newStatus: STATUS.CORRECTED, user, reason: text, actor });
+    await recordAudit({
+      record: updated,
+      action: 'correction_approved',
+      previousStatus: STATUS.CORRECTION_PENDING,
+      newStatus: STATUS.CORRECTION_APPROVED,
+      user,
+      reason: text,
+      detail: JSON.stringify({ approvedBy: user.userId, approvedByName: user.name || user.email || '', approvedFacultyId, approvedFacultyName, authorizedStudents: entries.map((e)=>upper(e.registerNumber)), approvedAt }),
+      actor,
+    });
     const index = await loadNotificationIndex();
-    const ctx = { users: await dataService.users().catch(() => []), faculty: await dataService.faculty().catch(() => []) };
-    notifyRecord(
-      index,
-      updated,
-      ctx,
-      'CORRECTION_APPROVED',
-      'Attendance correction approved',
-      `Your correction for ${updated.subjectCode} semester ${updated.semester} section ${updated.section} period ${updated.periodNumber} on ${updated.attendanceDate} was approved.`,
-      'success'
-    );
+    const ctx = { users, faculty: facultyRows };
+    notifyRecord(index, updated, ctx, 'CORRECTION_APPROVED', 'Attendance correction approved', `Your correction for ${updated.subjectCode} semester ${updated.semester} section ${updated.section} period ${updated.periodNumber} on ${updated.attendanceDate} was approved. You can now edit only this attendance record once.`, 'success');
     await flushNotifications(index, actor);
     return { record: present(updated, new Date(), await settingsFor(updated.departmentId)), decision: 'approved' };
   }
 
+  const rejectedAt = approvedAt;
   const updated = await updateRecord(
     current,
     {
       submissionStatus: STATUS.MISSED,
       correctionDecisionReason: text,
+      correctionRemarks: text,
       correctedBy: user.userId,
       correctedByName: user.name || user.email || '',
-      correctedAt: nowIso(),
-      updatedAt: nowIso(),
+      correctedAt: rejectedAt,
+      correctionApprovedBy: user.userId,
+      correctionApprovedByName: user.name || user.email || '',
+      correctionApprovedAt: rejectedAt,
+      correctionApprovedFacultyId: '',
+      correctionApprovedFacultyName: '',
+      updatedAt: rejectedAt,
     },
     actor
   );
-  await recordAudit({ record: updated, action: 'correction_rejected', previousStatus: STATUS.CORRECTION_PENDING, newStatus: STATUS.MISSED, user, reason: text, actor });
+  await recordAudit({ record: updated, action: 'correction_rejected', previousStatus: STATUS.CORRECTION_PENDING, newStatus: STATUS.MISSED, user, reason: text, detail: JSON.stringify({ rejectedBy: user.userId, rejectedByName: user.name || user.email || '', rejectedAt }), actor });
   const index = await loadNotificationIndex();
   const ctx = { users: await dataService.users().catch(() => []), faculty: await dataService.faculty().catch(() => []) };
-  notifyRecord(
-    index,
-    updated,
-    ctx,
-    'CORRECTION_REJECTED',
-    'Attendance correction rejected',
-    `Your correction for ${updated.subjectCode} semester ${updated.semester} section ${updated.section} period ${updated.periodNumber} on ${updated.attendanceDate} was rejected. Reason: ${text}`,
-    'warning'
-  );
+  notifyRecord(index, updated, ctx, 'CORRECTION_REJECTED', 'Attendance correction rejected', `Your correction for ${updated.subjectCode} semester ${updated.semester} section ${updated.section} period ${updated.periodNumber} on ${updated.attendanceDate} was rejected. Reason: ${text}`, 'warning');
   await flushNotifications(index, actor);
   return { record: present(updated, new Date(), await settingsFor(updated.departmentId)), decision: 'rejected' };
 };
 
+
+const applyApprovedCorrection = async ({ record, entries, user, actor }) => {
+  const current = normalizeRecord(record);
+  if (current.submissionStatus !== STATUS.CORRECTION_APPROVED) {
+    throw badRequest('This period does not have an approved correction awaiting faculty edit.');
+  }
+  if (trim(current.correctionEditUsedAt)) {
+    throw conflict('This approved correction has already been used and the temporary edit access is revoked.');
+  }
+  const me = await resolveFacultyRow(user);
+  if (!me || !trim(me.facultyId)) {
+    throw forbidden('No faculty record is linked to your account. Please contact your HOD.');
+  }
+  const approvedFacultyId = trim(current.correctionApprovedFacultyId);
+  if (!approvedFacultyId || trim(me.facultyId) !== approvedFacultyId) {
+    throw forbidden('Only the faculty member approved by the HOD can apply this correction.');
+  }
+  const authorized = approvedRegisterSet(current);
+  if (!authorized.size) {
+    throw badRequest('The approved correction has no authorized student list. Ask HOD to review the request again.');
+  }
+  const normalizedEntries = Array.isArray(entries) ? entries.map((e) => ({
+    registerNumber: upper(e && (e.registerNumber || e.registerNo || e.id)),
+    status: trim(e && e.status).toLowerCase(),
+  })) : [];
+  if (!normalizedEntries.length) throw badRequest('No corrected attendance entries were submitted.', { students: 'Submit corrected attendance' });
+  const invalid = normalizedEntries.find((e) => !e.registerNumber || !VALID_MARKS.includes(e.status));
+  if (invalid) throw badRequest('Every corrected student must include a valid Present/Absent/On Duty status.', { students: 'Invalid attendance entry' });
+  const extra = normalizedEntries.find((e) => !authorized.has(e.registerNumber));
+  if (extra) {
+    throw forbidden('You can edit only the students authorized in this approved correction request.', { students: 'Unauthorized student edit attempt' });
+  }
+  const duplicates = new Set();
+  for (const e of normalizedEntries) {
+    if (duplicates.has(e.registerNumber)) throw badRequest('Duplicate student entries were submitted.', { students: 'Duplicate entry' });
+    duplicates.add(e.registerNumber);
+  }
+
+  const { subject, roster, faculty } = await validateEntries(current, normalizedEntries, null);
+  const rosterByReg = new Map((roster || []).map((s) => [upper(s.registerNumber), s]));
+  const existing = await dataService.attendance().catch(() => []);
+  const session = await sessionForRecord(current);
+  const savedRows = savedRowsForRecord(current, existing, session);
+  const beforeByReg = new Map();
+  (savedRows || []).forEach((row) => {
+    const reg = upper(row.registerNumber || row.registerNo);
+    if (reg) beforeByReg.set(reg, { registerNumber: reg, studentName: trim(row.studentName || row.name), status: trim(row.status).toLowerCase() });
+  });
+  // also include roster students in before map for completeness
+  (roster || []).forEach((stu) => {
+    const reg = upper(stu.registerNumber);
+    if (!reg) return;
+    if (!beforeByReg.has(reg)) beforeByReg.set(reg, { registerNumber: reg, studentName: trim(stu.name), status: '' });
+  });
+
+  const originalAuthorized = Array.from(authorized).sort().map((reg) => {
+    const b = beforeByReg.get(reg) || { registerNumber: reg, studentName: trim((rosterByReg.get(reg) || {}).name), status: '' };
+    return { registerNumber: b.registerNumber, studentName: b.studentName || trim((rosterByReg.get(reg) || {}).name), status: b.status || '' };
+  });
+  const correctedAuthorized = normalizedEntries
+    .map((e) => ({ registerNumber: e.registerNumber, studentName: trim((rosterByReg.get(e.registerNumber) || {}).name), status: e.status }))
+    .sort(byRegisterNumber);
+
+  // Merge: keep existing statuses for non-authorized students, override authorized ones.
+  const requestedByReg = new Map(parseJsonArray(current.pendingAttendanceJson).map((e) => [upper(e.registerNumber), trim(e.status).toLowerCase()]));
+  const merged = (roster || []).map((stu) => {
+    const reg = upper(stu.registerNumber);
+    const corrected = correctedAuthorized.find((e) => e.registerNumber === reg);
+    const before = beforeByReg.get(reg);
+    const beforeStatus = before && VALID_MARKS.includes(before.status) ? before.status : '';
+    const requestedStatus = VALID_MARKS.includes(requestedByReg.get(reg) || '') ? requestedByReg.get(reg) : '';
+    const safeStatus = corrected ? corrected.status : (beforeStatus || requestedStatus || null);
+    return { registerNumber: reg, studentName: trim(stu.name), studentId: trim(stu.studentId), status: safeStatus };
+  });
+  const missing = merged.find((m) => !VALID_MARKS.includes(m.status));
+  if (missing) {
+    throw badRequest('Cannot apply correction because some existing attendance values are missing. Please contact HOD/Admin.', { students: missing.registerNumber });
+  }
+
+  const appliedAt = nowIso();
+  const owner = faculty || { facultyId: approvedFacultyId, name: trim(current.correctionApprovedFacultyName) || trim(me.name) };
+  await saveAttendance(current, merged, subject, owner, actor);
+
+  const updated = await updateRecord(current, {
+    submissionStatus: STATUS.CORRECTED,
+    actualSubmissionTime: appliedAt,
+    missedTimestamp: '',
+    correctionDecisionReason: trim(current.correctionDecisionReason),
+    correctionRemarks: trim(current.correctionRemarks || current.correctionDecisionReason),
+    correctedBy: user.userId,
+    correctedByName: user.name || trim(me.name) || user.email || '',
+    correctedAt: appliedAt,
+    originalAttendanceJson: JSON.stringify(originalAuthorized),
+    correctedAttendanceJson: JSON.stringify(correctedAuthorized),
+    correctionEditUsedAt: appliedAt,
+    correctionApprovedFacultyId: approvedFacultyId,
+    correctionApprovedFacultyName: trim(current.correctionApprovedFacultyName) || trim(me.name),
+    updatedAt: appliedAt,
+  }, actor);
+
+  await recordAudit({
+    record: updated,
+    action: 'correction_applied',
+    previousStatus: STATUS.CORRECTION_APPROVED,
+    newStatus: STATUS.CORRECTED,
+    user,
+    reason: trim(current.correctionReason),
+    detail: JSON.stringify({
+      date: current.attendanceDate,
+      period: current.periodNumber,
+      subjectCode: current.subjectCode,
+      section: current.section,
+      approvedBy: current.correctionApprovedBy,
+      approvedByName: current.correctionApprovedByName,
+      approvedAt: current.correctionApprovedAt,
+      facultyId: approvedFacultyId,
+      facultyName: trim(current.correctionApprovedFacultyName) || trim(me.name),
+      authorizedStudents: Array.from(authorized).sort(),
+      originalAttendance: originalAuthorized,
+      correctedAttendance: correctedAuthorized,
+      appliedAt,
+    }),
+    actor,
+  });
+
+  const index = await loadNotificationIndex();
+  const ctx = { users: await dataService.users().catch(() => []), faculty: await dataService.faculty().catch(() => []) };
+  notifyRecord(index, updated, ctx, 'CORRECTION_APPLIED', 'Attendance correction applied', `Correction applied for ${updated.subjectCode} semester ${updated.semester} section ${updated.section} period ${updated.periodNumber} on ${updated.attendanceDate}. Temporary edit access has been revoked.`, 'info');
+  await flushNotifications(index, actor);
+  return { record: present(updated, new Date(), await settingsFor(updated.departmentId)), originalAttendance: originalAuthorized, correctedAttendance: correctedAuthorized };
+};
 const inScope = (record, user, departmentId) => {
   const dept = trim(departmentId);
   if (dept && trim(record.departmentId) && trim(record.departmentId) !== dept) return false;
@@ -1815,6 +2046,7 @@ module.exports = {
   submitPeriod,
   requestCorrection,
   decideCorrection,
+  applyApprovedCorrection,
   queryRecords,
   listRecords,
   notificationMonitoring,

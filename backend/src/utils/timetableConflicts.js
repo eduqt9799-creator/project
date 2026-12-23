@@ -51,12 +51,13 @@ const timetableConflicts = ({ entry = {}, excludeId = '', rows = [], subjects = 
   if (!Number.isInteger(period) || period < 1 || period > 20) errors.push('A valid period number (1-20) is required.');
 
   const day = String(entry.day || '').trim();
+  const dayKey = day.toLowerCase();
   const departmentId = String(entry.departmentId || '').trim();
   const semester = Number(entry.semester);
   const section = sectionOf(entry.section);
   const subjectCode = String(entry.subjectCode || '').trim().toUpperCase();
   const facultyId = String(entry.facultyId || '').trim();
-  const facultyName = String(entry.facultyName || '').trim();
+  const facultyName = String(entry.facultyName || '').trim().toLowerCase();
   const exclude = String(excludeId || '').trim();
 
   if (subjectCode) {
@@ -95,21 +96,26 @@ const timetableConflicts = ({ entry = {}, excludeId = '', rows = [], subjects = 
     const id = String(row.timetableId || '').trim();
     if (exclude && id === exclude) return;
     if (departmentId && String(row.departmentId || '').trim() !== departmentId) return;
-    if (String(row.day || '').trim() !== day) return;
-    if (!overlapsTime(start, end, row.startTime, row.endTime)) return;
+    if (String(row.day || '').trim().toLowerCase() !== dayKey) return;
+
+    const sameSectionSlot = sectionOf(row.section) === section && Number(row.semester) === semester && Number(row.periodNumber) === period;
+    const timeOverlap = overlapsTime(start, end, row.startTime, row.endTime);
+    if (!timeOverlap && !sameSectionSlot) return;
 
     const rowFacultyId = String(row.facultyId || '').trim();
     const rowFacultyName = String(row.facultyName || '').trim();
-    if (facultyId && rowFacultyId && facultyId === rowFacultyId) {
-      errors.push(`${rowFacultyName || facultyName} is already assigned to ${row.subjectCode || ''} on ${day} at ${row.startTime}.`);
-    } else if (!facultyId && !rowFacultyId && facultyName && facultyName === rowFacultyName) {
-      errors.push(`${facultyName} is already assigned on ${day} at ${row.startTime}.`);
+    const sameFaculty = Boolean(facultyId && rowFacultyId && facultyId === rowFacultyId)
+      || Boolean(!facultyId && !rowFacultyId && facultyName && facultyName === String(rowFacultyName || '').trim().toLowerCase());
+    if (sameFaculty && timeOverlap) {
+      errors.push(`${rowFacultyName || facultyName || 'This faculty member'} is already assigned to ${row.subjectCode || 'another class'} on ${day} ${row.startTime || start}-${row.endTime || end}. Choose a different period/time.`);
     }
 
-    if (sectionOf(row.section) === section && Number(row.semester) === semester && Number(row.periodNumber) === period) {
-      errors.push(
-        `Period ${period} on ${day} already has an entry for semester ${semester} section ${section} (${row.subjectCode || ''}). Clear it first.`
-      );
+    // Prevent exact duplicate record only.
+    const sameExact = sameSectionSlot && timeOverlap
+      && String(row.subjectCode || '').trim().toUpperCase() === subjectCode
+      && String(row.facultyId || '').trim() === facultyId;
+    if (sameExact) {
+      errors.push(`This exact timetable entry already exists for Semester ${semester} Section ${section} on ${day} Period ${period}.`);
     }
   });
 

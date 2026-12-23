@@ -440,10 +440,24 @@ export const StudentDepartment = () => {
 
 export const StudentMaterials = () => {
   const list = useApiList((p) => materialsApi.list(p), []);
+  const toast = useToast();
+  const [downloading, setDownloading] = useState('');
+
+  const download = async (m) => {
+    const id = m.materialId || m.id;
+    setDownloading(id);
+    try {
+      await materialsApi.download(id, m.fileName || 'material');
+    } catch (error) {
+      toast.error('Could not download file', error.message);
+    } finally {
+      setDownloading('');
+    }
+  };
 
   return (
     <>
-      <PageHeader title="Study Materials" subtitle="Files shared by your department. Every link points to a real stored file." />
+      <PageHeader title="Study Materials" subtitle="Study materials shared by your department for your subject and semester." />
       <Card>
         <CardHeader title="Available materials" actions={<div style={{ minWidth: 240 }}><SearchBar value={list.params.search || ''} onChange={(v) => list.setParam('search', v)} placeholder="Search materials" /></div>} />
         <CardBody>
@@ -452,24 +466,31 @@ export const StudentMaterials = () => {
             : list.rows.length === 0 ? <EmptyState title="No materials available." description="Nothing has been shared for your semester yet." />
             : (
               <div className="grid grid-3">
-                {list.rows.map((m) => (
-                  <div key={m.materialId} className="card" style={{ padding: 16 }}>
-                    <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                      <span className="mono strong">{m.subjectCode}</span>
-                      <Badge tone="info">{`Sem ${m.semester}`}</Badge>
+                {list.rows.map((m) => {
+                  const id = m.materialId || m.id;
+                  const hasFile = Boolean(m.fileId);
+                  return (
+                    <div key={id} className="card" style={{ padding: 16 }}>
+                      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                        <span className="mono strong">{m.subjectCode}</span>
+                        <Badge tone="info">{`Sem ${m.semester}`}</Badge>
+                      </div>
+                      <h4 style={{ marginBottom: 6 }}>{m.title}</h4>
+                      {m.description ? <p className="muted" style={{ fontSize: '0.85rem', marginBottom: 10 }}>{m.description}</p> : null}
+                      <div className="muted" style={{ fontSize: '0.78rem' }}>
+                     {m.uploadedBy || m.facultyName || 'Department'}{m.createdAt ? ' • ' : ''}
+                      </div>
+                      {m.fileName ? <div className="muted" style={{ fontSize: '0.78rem', marginTop: 6, wordBreak: 'break-word' }}>{m.fileName}</div> : null}
+                      {hasFile ? (
+                        <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 12 }} onClick={() => download(m)} disabled={downloading === id}>
+                          {downloading === id ? 'Downloading...' : 'Download'}
+                        </button>
+                      ) : (
+                        <span className="muted" style={{ fontSize: '0.8rem', display: 'block', marginTop: 12 }}>No file attached</span>
+                      )}
                     </div>
-                    <h4 style={{ marginBottom: 6 }}>{m.title}</h4>
-                    {m.description ? <p className="muted" style={{ fontSize: '0.85rem', marginBottom: 10 }}>{m.description}</p> : null}
-                    <div className="muted" style={{ fontSize: '0.78rem' }}>
-                      {m.uploadedBy || 'Department'}{m.createdAt ? ` · ${new Date(m.createdAt).toLocaleDateString()}` : ''}
-                    </div>
-                    {m.fileUrl ? (
-                      <a className="btn btn-secondary btn-sm" style={{ marginTop: 12 }} href={m.fileUrl} target="_blank" rel="noreferrer">Open file</a>
-                    ) : (
-                      <span className="muted" style={{ fontSize: '0.8rem', display: 'block', marginTop: 12 }}>No file attached</span>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
         </CardBody>
@@ -477,9 +498,6 @@ export const StudentMaterials = () => {
     </>
   );
 };
-
-/* -------------------------------------------------------------- assignments */
-
 export const StudentAssignments = () => {
   const list = useApiList((p) => assignmentsApi.mine(p), []);
   const toast = useToast();

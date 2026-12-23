@@ -280,7 +280,7 @@ export const MarkAttendancePage = () => {
                 </button>
               ) : (
                 <button type="button" className="btn btn-primary btn-sm" onClick={requestSubmit} disabled={submitting || counts.pending > 0}>
-                  {submitting ? <span className="spinner" /> : null}Submit attendance
+                  {submitting ? <span className="spinner" /> : null}Save &amp; Submit to HOD
                 </button>
               )}
             </div>

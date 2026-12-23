@@ -1,7 +1,8 @@
 const router = require('express').Router();
+const appsScript = require('../services/appsScriptClient');
 const dataService = require('../services/dataService');
 const { crudFactory } = require('../services/crudFactory');
-const { asyncHandler, forbidden } = require('../middleware/error');
+const { asyncHandler, badRequest, forbidden, notFound } = require('../middleware/error');
 const { SPECS } = require('../utils/validate');
 const { bySemesterThenCode } = require('../utils/subjectOrder');
 const {
@@ -11,6 +12,7 @@ const {
   teachableSubjects,
 } = require('../utils/facultyScope');
 const { loadStudentProfile } = require('../utils/studentScope');
+const { actorOf } = require('../middleware/auth');
 
 /**
  * Study materials.
@@ -82,6 +84,83 @@ router.get(
   })
 );
 
+const ALLOWED_EXT = new Set(['pdf','doc','docx','ppt','pptx','jpg','jpeg','png','gif','webp']);
+const extOf = (name) => { const m = String(name||'').trim().toLowerCase().match(/\.([a-z0-9]+)$/); return m?m[1]:''; };
+
+router.post(
+  '/upload',
+  asyncHandler(async (req, res) => {
+    if (!['admin', 'hod', 'faculty'].includes(req.user.role)) throw forbidden('You do not have permission to upload materials.');
+    const { fileName, mimeType, dataBase64 } = req.body || {};
+    const safeName = String(fileName || '').trim();
+    if (!safeName) throw badRequest('Choose a file to upload.', { file: 'Choose a file to upload.' });
+    const ext = extOf(safeName);
+    if (!ALLOWED_EXT.has(ext)) throw badRequest('Only PDF, DOC, DOCX, PPT, PPTX, and image files are allowed.', { file: 'Only PDF, DOC, DOCX, PPT, PPTX, and image files are allowed.' });
+    if (!dataBase64 || typeof dataBase64 !== 'string') throw badRequest('Choose a file to upload.', { file: 'Choose a file to upload.' });
+    // Rough size guard (base64 expands ~33%).
+    const approxBytes = Math.floor((dataBase64.length * 3) / 4);
+    if (approxBytes > 15 * 1024 * 1024) throw badRequest('File exceeds the 15 MB limit.', { file: 'File exceeds the 15 MB limit.' });
+
+    const result = await appsScript.post('upload_material_file', { fileName: safeName, mimeType: mimeType || '', dataBase64 }, actorOf(req.user));
+    const data = result?.data || result || {};
+    return res.status(201).json({ success: true, message: 'File uploaded.', data: {
+      fileId: data.fileId || '',
+      fileName: data.fileName || safeName,
+      mimeType: data.mimeType || mimeType || '',
+      fileSize: data.size || approxBytes,
+      storedName: data.storedName || '',
+    }});
+  })
+);
+
+router.get(
+  '/:id/download',
+  asyncHandler(async (req, res) => {
+    const materialId = String(req.params.id || '').trim();
+    if (!materialId) throw badRequest('Material id is required.');
+    // Load material and enforce the same visibility/scope rules as list.
+    const rows = await dataService.materials();
+    const row = rows.find((m) => String(m.materialId || '') === materialId);
+    if (!row) throw notFound('Study material not found.');
+    // Department/scope check
+    if (req.user.role !== 'admin') {
+      const rowDept = String(row.departmentId || '');
+      const userDept = String(req.user.departmentId || '');
+      if (rowDept && userDept && rowDept !== userDept) throw forbidden('You do not have access to this material.');
+    }
+    // Visibility/semester checks
+    if (req.user.role === 'student') {
+      const profile = (await loadStudentProfile(req, dataService)) || {};
+      const context = { semester: Number(profile.semester) || 0, departmentId: String(profile.departmentId || req.user.departmentId || '') };
+      const subjects = await dataService.subjects();
+      const dept = context.departmentId; const sem = context.semester;
+      const subjectCodes = new Set(subjects.filter(s => (!dept || String(s.departmentId||'')===dept) && Number(s.semester)===sem).map(s => String(s.subjectCode||'').trim().toUpperCase()));
+      const rowCode = String(row.subjectCode||'').trim().toUpperCase();
+      const rowSem = Number(row.semester);
+      if (context.departmentId && rowDept && String(rowDept) !== context.departmentId) throw forbidden('You do not have access to this material.');
+      if (!isNaN(rowSem) && rowSem !== context.semester) throw forbidden('You do not have access to this material.');
+      if (subjectCodes.size > 0 && !subjectCodes.has(rowCode)) throw forbidden('You do not have access to this material.');
+      if (!visibleTo(row, req.user, context)) throw forbidden('You do not have access to this material.');
+    } else if (req.user.role === 'faculty') {
+      const me = await resolveFacultyRow(req.user);
+      if (!me) throw forbidden('You do not have access to this material.');
+      const allocated = await allocationsFor(me.facultyId);
+      const context = { facultyId: me.facultyId, allocatedCodes: new Set(allocated.map((a) => code(a.subjectCode))) };
+      if (!visibleTo(row, req.user, context)) throw forbidden('You do not have access to this material.');
+    } // hod/admin in-scope already ok
+
+    const result = await appsScript.post('download_material_file', { materialId }, actorOf(req.user));
+    const data = result?.data || {};
+    if (!data.base64) throw notFound('No uploaded file is attached to this material.');
+    const buf = Buffer.from(String(data.base64), 'base64');
+    const fileName = String(data.fileName || row.fileName || 'material').replace(/[^a-zA-Z0-9._-]+/g, '_');
+    res.setHeader('Content-Type', data.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Length', buf.length);
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    return res.send(buf);
+  })
+);
+
 const isOwnUpload = async (row, req) => {
   const me = await resolveFacultyRow(req.user);
   return Boolean(me) && String(row.facultyId || '') === String(me.facultyId || '');
@@ -142,6 +221,11 @@ router.use(
     beforeCreate: async (data, req) => {
       const scoped = await assertCanWriteForSubject(req.user, data.subjectCode, data.semester, data.departmentId);
       data.departmentId = scoped.departmentId;
+      if (!String(data.fileId || '').trim() || !String(data.fileName || '').trim()) {
+        throw badRequest('Upload a study material file before saving.', { file: 'Upload a study material file before saving.' });
+      }
+      // Never accept external URLs as the storage reference.
+      data.fileUrl = '';
       if (scoped.faculty) {
         // Faculty upload: ownership comes from the authenticated account.
         data.facultyId = scoped.faculty.facultyId;
@@ -178,6 +262,10 @@ router.use(
       delete data.facultyName;
       delete data.uploadedBy;
       delete data.uploadedById;
+      // File is replaced only via upload endpoint; block external URLs.
+      if (data.fileUrl !== undefined) data.fileUrl = '';
+      if (data.fileId !== undefined && !String(data.fileId).trim()) delete data.fileId;
+      if (data.fileName !== undefined && !String(data.fileName).trim()) delete data.fileName;
     },
     beforeDelete: async (row, req) => {
       if (req.user.role === 'faculty' && !(await isOwnUpload(row, req))) {

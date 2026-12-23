@@ -81,6 +81,18 @@ const RosterModal = ({ open, mode, record, onClose, onDone }) => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const authorizedSet = useMemo(() => {
+    if (mode !== 'applyCorrection') return null;
+    try {
+      const parsed = JSON.parse(record?.correctionAuthorizedRegisterNumbers || '[]');
+      const list = Array.isArray(parsed) ? parsed : [];
+      return new Set(list.map((v) => String(v || '').trim().toUpperCase()).filter(Boolean));
+    } catch {
+      return new Set();
+    }
+  }, [mode, record]);
+  const isApply = mode === 'applyCorrection';
+
   useEffect(() => {
     if (!open || !record) return undefined;
     let cancelled = false;
@@ -105,6 +117,17 @@ const RosterModal = ({ open, mode, record, onClose, onDone }) => {
         (res.data?.students || []).forEach((student) => {
           next[student.registerNumber] = student.status || '';
         });
+        if (mode === 'applyCorrection') {
+          try {
+            const proposed = JSON.parse(record.pendingAttendanceJson || '[]');
+            (Array.isArray(proposed) ? proposed : []).forEach((entry) => {
+              const reg = String(entry?.registerNumber || '').trim();
+              if (!reg) return;
+              if (authorizedSet && !authorizedSet.has(reg.toUpperCase())) return;
+              next[reg] = String(entry?.status || '').trim().toLowerCase();
+            });
+          } catch {}
+        }
         setMarks(next);
       })
       .catch((err) => {
@@ -114,32 +137,38 @@ const RosterModal = ({ open, mode, record, onClose, onDone }) => {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [open, record]);
+  }, [open, record, mode]);
 
   const students = useMemo(() => roster?.students || [], [roster]);
+  const visibleStudents = useMemo(() => {
+    if (!isApply || !authorizedSet) return students;
+    return students.filter((s) => authorizedSet.has(String(s.registerNumber || '').trim().toUpperCase()));
+  }, [students, isApply, authorizedSet]);
   const counts = useMemo(() => {
     const values = Object.values(marks);
     return {
       present: values.filter((value) => value === 'present').length,
       absent: values.filter((value) => value === 'absent').length,
       onDuty: values.filter((value) => value === 'on_duty').length,
-      pending: students.filter((student) => !marks[student.registerNumber]).length,
+      pending: visibleStudents.filter((student) => !marks[student.registerNumber]).length,
     };
-  }, [marks, students]);
+  }, [marks, visibleStudents]);
 
   const setAll = (status) => {
-    const next = {};
-    students.forEach((student) => { next[student.registerNumber] = status; });
+    const next = { ...marks };
+    visibleStudents.forEach((student) => { next[student.registerNumber] = status; });
     setMarks(next);
   };
 
   const submit = async () => {
     setError('');
-    if (!students.length) {
-      setError('No students are available for this section.');
+    const target = isApply ? visibleStudents : students;
+    if (!target.length) {
+      setError(isApply ? 'No authorized students were found for this approved correction.' : 'No students are available for this section.');
       return;
     }
-    if (counts.pending > 0) {
+    const pending = target.filter((student) => !marks[student.registerNumber]).length;
+    if (pending > 0) {
       setError('Mark every student as Present, Absent or On Duty before submitting.');
       return;
     }
@@ -147,7 +176,7 @@ const RosterModal = ({ open, mode, record, onClose, onDone }) => {
       setError('Explain why the correction is needed (at least 3 characters).');
       return;
     }
-    const payload = students.map((student) => ({
+    const payload = target.map((student) => ({
       registerNumber: student.registerNumber,
       status: marks[student.registerNumber],
     }));
@@ -156,6 +185,9 @@ const RosterModal = ({ open, mode, record, onClose, onDone }) => {
       if (mode === 'correction') {
         await periodAttendanceApi.requestCorrection(record.recordId, { reason: reason.trim(), students: payload });
         toast.success('Correction requested', 'Your request was sent to the HOD for approval.');
+      } else if (isApply) {
+        await periodAttendanceApi.applyCorrection(record.recordId, { students: payload });
+        toast.success('Correction applied', 'Attendance corrected. Temporary edit access was revoked automatically.');
       } else {
         await periodAttendanceApi.submit({ recordId: record.recordId, students: payload });
         toast.success('Attendance submitted', 'The period attendance was saved successfully.');
@@ -164,7 +196,7 @@ const RosterModal = ({ open, mode, record, onClose, onDone }) => {
       onClose();
     } catch (err) {
       setError(err.message);
-      toast.error('Could not save attendance', err.message);
+      toast.error(isApply ? 'Could not apply correction' : 'Could not save attendance', err.message);
     } finally {
       setSaving(false);
     }
@@ -173,31 +205,33 @@ const RosterModal = ({ open, mode, record, onClose, onDone }) => {
   return (
     <Modal
       open={open}
-      title={mode === 'correction' ? 'Request attendance correction' : 'Mark period attendance'}
+      title={mode === 'correction' ? 'Request attendance correction' : isApply ? 'Apply approved attendance correction' : 'Mark period attendance'}
       size="wide"
       onClose={saving ? () => {} : onClose}
       footer={(
         <>
           <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>Cancel</button>
-          <button type="button" className="btn btn-primary" onClick={submit} disabled={saving || loading || !students.length}>
+          <button type="button" className="btn btn-primary" onClick={submit} disabled={saving || loading || !visibleStudents.length}>
             {saving ? <span className="spinner" /> : null}
-            {mode === 'correction' ? 'Send correction request' : 'Submit attendance'}
+            {mode === 'correction' ? 'Send correction request' : isApply ? 'Save correction' : 'Submit attendance'}
           </button>
         </>
       )}
     >
       {record ? (
         <div className="mb-2">
-          <Alert tone="info" title={`${record.subjectCode} - ${record.subjectName || 'Subject'}`}>
-            Semester {record.semester}, section {record.section}, period {record.periodNumber} on {record.attendanceDate}.
-            Deadline: {deadlineText(record)}.
+          <Alert tone={isApply ? 'warning' : 'info'} title={`${record.subjectCode} - ${record.subjectName || 'Subject'}`}>
+            Semester {record.semester}, section {record.section}, period {record.periodNumber} on {dateText(record.attendanceDate)}.
+            {isApply
+              ? ' HOD approved this correction. You can edit only the authorized students for this specific record. After saving, temporary edit access is revoked automatically.'
+              : ` Deadline: ${deadlineText(record)}.`}
           </Alert>
         </div>
       ) : null}
-      {error ? <div className="mb-2"><Alert tone="error" title="Attendance not saved">{error}</Alert></div> : null}
+      {error ? <div className="mb-2"><Alert tone="error" title={isApply ? 'Correction not saved' : 'Attendance not saved'}>{error}</Alert></div> : null}
       {loading ? <LoadingState label="Loading student roster..." /> : null}
-      {!loading && !students.length && !error ? <EmptyState title="No students found" description="No active students match this semester and section." /> : null}
-      {!loading && students.length ? (
+      {!loading && !visibleStudents.length && !error ? <EmptyState title="No students found" description={isApply ? 'No authorized students were found for this approved correction.' : 'No active students match this semester and section.'} /> : null}
+      {!loading && visibleStudents.length ? (
         <>
           {mode === 'correction' ? (
             <TextArea
@@ -209,12 +243,17 @@ const RosterModal = ({ open, mode, record, onClose, onDone }) => {
               placeholder="Explain why the attendance was not submitted on time"
             />
           ) : null}
+          {isApply && record?.correctionDecisionReason ? (
+            <div className="mt-2 mb-2"><div className="card-subtitle">HOD remarks</div><p>{record.correctionDecisionReason}</p></div>
+          ) : null}
           <div className="mark-all-row mt-2">
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAll('present')}>Mark all present</button>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAll('absent')}>Mark all absent</button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAll('')}>Clear</button>
+            {!isApply ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAll('present')}>Mark all present</button> : null}
+            {!isApply ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAll('absent')}>Mark all absent</button> : null}
+            {!isApply ? <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAll('')}>Clear</button> : null}
             <span className="summary">
-              {counts.present} present, {counts.absent} absent, {counts.onDuty} on duty, {counts.pending} unmarked
+              {isApply
+                ? `Authorized students: ${visibleStudents.length}. Only these students can be edited.`
+                : `${counts.present} present, ${counts.absent} absent, ${counts.onDuty} on duty, ${counts.pending} unmarked`}
             </span>
           </div>
           <div className="table-wrap">
@@ -227,7 +266,7 @@ const RosterModal = ({ open, mode, record, onClose, onDone }) => {
                 </tr>
               </thead>
               <tbody>
-                {students.map((student) => (
+                {visibleStudents.map((student) => (
                   <tr key={student.registerNumber}>
                     <td className="mono">{student.registerNumber}</td>
                     <td>{student.name}</td>
@@ -381,17 +420,14 @@ const DecisionModal = ({ open, record, onClose, onDone }) => {
   }, [open, record]);
 
   const submit = async () => {
-    if (reason.trim().length < 3) {
-      setError('Explain the decision (at least 3 characters).');
-      return;
-    }
+
     setSaving(true);
     setError('');
     try {
       await periodAttendanceApi.decideCorrection(record.recordId, { decision, reason: reason.trim() });
       toast.success(
         decision === 'approve' ? 'Correction approved' : 'Correction rejected',
-        decision === 'approve' ? 'Attendance was saved and the faculty member was notified.' : 'The period remains missed and the faculty member was notified.'
+        decision === 'approve' ? 'Request approved. Only the requesting faculty can apply this correction once.' : 'The correction request was rejected and the faculty member was notified.'
       );
       onDone();
       onClose();
@@ -453,15 +489,14 @@ const DecisionModal = ({ open, record, onClose, onDone }) => {
           label="Decision"
           value={decision}
           onChange={(event) => setDecision(event.target.value)}
-          options={[{ value: 'approve', label: 'Approve and save attendance' }, { value: 'reject', label: 'Reject request' }]}
+          options={[{ value: 'approve', label: 'Approve (grant one-time edit access to requesting faculty)' }, { value: 'reject', label: 'Reject request' }]}
         />
         <TextArea
-          label="Decision reason"
-          required
+          label="Remarks (optional)"
           rows={3}
           value={reason}
           onChange={(event) => setReason(event.target.value)}
-          placeholder="Explain the decision for the audit trail"
+          placeholder="Optional remarks for the audit trail"
         />
       </div>
     </Modal>
@@ -606,7 +641,7 @@ const DetailModal = ({ open, record, onClose }) => {
   );
 };
 
-const ActionButton = ({ record, onMark, onCorrect }) => {
+const ActionButton = ({ record, onMark, onCorrect, onApply }) => {
   if (record.submissionStatus === 'OPEN') {
     return <button type="button" className="btn btn-primary btn-sm" onClick={() => onMark(record)}>Mark attendance</button>;
   }
@@ -616,17 +651,28 @@ const ActionButton = ({ record, onMark, onCorrect }) => {
   if (record.submissionStatus === 'CORRECTION_PENDING') {
     return <Badge tone="warning">Awaiting HOD</Badge>;
   }
+  if (record.submissionStatus === 'CORRECTION_APPROVED') {
+    return <button type="button" className="btn btn-primary btn-sm" onClick={() => onApply(record)}>Apply approved correction</button>;
+  }
   if (record.submissionStatus === 'SUBMITTED' || record.submissionStatus === 'CORRECTED') {
-    return <span className="card-subtitle">{stampText(record.actualSubmissionTime)}</span>;
+    return (
+      <div className="row-actions">
+        <span className="card-subtitle">{stampText(record.actualSubmissionTime)}</span>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => onCorrect(record)}>Request correction</button>
+      </div>
+    );
   }
   return <span className="card-subtitle">{record.submissionStatus === 'UPCOMING' ? 'Not started' : '-'}</span>;
 };
 
 export const StaffPeriodAttendancePage = () => {
+  const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const deepOpened = useRef('');
   const [todayData, setTodayData] = useState(null);
   const [history, setHistory] = useState([]);
+  const [reportRows, setReportRows] = useState([]);
+  const [reportFilters, setReportFilters] = useState({ from: daysAgo(30), to: today(), status: '', subjectCode: '', semester: '', section: '', periodNumber: '' });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [modal, setModal] = useState(null);
@@ -636,18 +682,20 @@ export const StaffPeriodAttendancePage = () => {
     setLoading(true);
     setError('');
     try {
-      const [todayRes, historyRes] = await Promise.all([
+      const [todayRes, historyRes, reportRes] = await Promise.all([
         periodAttendanceApi.today(),
         periodAttendanceApi.list({ limit: 40 }),
+        periodAttendanceApi.list({ ...reportFilters, limit: 200 }),
       ]);
       setTodayData(todayRes.data);
       setHistory(historyRes.data || []);
+      setReportRows(reportRes.data || []);
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [reportFilters]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -670,6 +718,15 @@ export const StaffPeriodAttendancePage = () => {
   const openModal = (mode, record) => setModal({ mode, record });
   const closeModal = () => setModal(null);
 
+  const exportMyReport = async (format) => {
+    try {
+      const { fileName } = await periodAttendanceApi.exportCsv(reportFilters, format);
+      toast.success('Export ready', `${fileName} was downloaded.`);
+    } catch (err) {
+      toast.error('Export failed', err.message);
+    }
+  };
+
   const historyColumns = [
     { key: 'attendanceRecordId', header: 'Record ID', render: (row) => <span className="mono">{row.attendanceRecordId || row.recordId}</span> },
     { key: 'attendanceDate', header: 'Date', render: (row) => dateText(row.attendanceDate) },
@@ -681,7 +738,7 @@ export const StaffPeriodAttendancePage = () => {
     { key: 'deadline', header: 'Submission time', render: (row) => row.actualSubmissionTime ? stampText(row.actualSubmissionTime) : deadlineText(row) },
     { key: 'action', header: 'Action', render: (row) => (
       <div className="row-actions">
-        <ActionButton record={row} onMark={(item) => openModal('submit', item)} onCorrect={(item) => openModal('correction', item)} />
+        <ActionButton record={row} onMark={(item) => openModal('submit', item)} onCorrect={(item) => openModal('correction', item)} onApply={(item) => openModal('applyCorrection', item)} />
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDetailRecord(row)}>View</button>
       </div>
     ) },
@@ -697,6 +754,8 @@ export const StaffPeriodAttendancePage = () => {
             <button type="button" className="btn btn-secondary" onClick={load} disabled={loading}>
               <IconRefresh size={16} />Refresh
             </button>
+            <button type="button" className="btn btn-secondary" onClick={() => exportMyReport('pdf')}><IconDownload size={16} />PDF</button>
+            <button type="button" className="btn btn-secondary" onClick={() => exportMyReport('xlsx')}><IconDownload size={16} />Excel</button>
           </>
         )}
       />
@@ -737,7 +796,7 @@ export const StaffPeriodAttendancePage = () => {
                   { key: 'status', header: 'Status', render: (row) => <StatusBadge status={row.submissionStatus} /> },
                   { key: 'action', header: 'Action', render: (row) => (
                     <div className="row-actions">
-                      <ActionButton record={row} onMark={(item) => openModal('submit', item)} onCorrect={(item) => openModal('correction', item)} />
+                      <ActionButton record={row} onMark={(item) => openModal('submit', item)} onCorrect={(item) => openModal('correction', item)} onApply={(item) => openModal('applyCorrection', item)} />
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDetailRecord(row)}>View</button>
                     </div>
                   ) },
@@ -749,6 +808,36 @@ export const StaffPeriodAttendancePage = () => {
               />
             </CardBody>
           </Card>
+
+          <div className="mt-2">
+            <Card>
+              <CardHeader
+                title="My Attendance Reports"
+                subtitle="View and download only your own submitted attendance records."
+                actions={<Badge tone="info">{reportRows.length} record(s)</Badge>}
+              />
+              <CardBody>
+                <div className="form-grid">
+                  <TextInput label="From" type="date" value={reportFilters.from} onChange={(e) => setReportFilters((c) => ({ ...c, from: e.target.value }))} />
+                  <TextInput label="To" type="date" value={reportFilters.to} onChange={(e) => setReportFilters((c) => ({ ...c, to: e.target.value }))} />
+                  <SelectInput label="Status" value={reportFilters.status} onChange={(e) => setReportFilters((c) => ({ ...c, status: e.target.value }))} placeholder="All statuses" options={STATUS_OPTIONS} />
+                  <SelectInput label="Semester" value={reportFilters.semester} onChange={(e) => setReportFilters((c) => ({ ...c, semester: e.target.value }))} placeholder="All semesters" options={SEMESTERS} />
+                  <SelectInput label="Section" value={reportFilters.section} onChange={(e) => setReportFilters((c) => ({ ...c, section: e.target.value }))} placeholder="All sections" options={SECTIONS} />
+                  <TextInput label="Subject code" value={reportFilters.subjectCode} onChange={(e) => setReportFilters((c) => ({ ...c, subjectCode: e.target.value }))} placeholder="e.g. CS301" />
+                  <SelectInput label="Period" value={reportFilters.periodNumber} onChange={(e) => setReportFilters((c) => ({ ...c, periodNumber: e.target.value }))} placeholder="All periods" options={[1,2,3,4,5,6,7,8].map((p)=>({value:String(p),label:`Period ${p}`}))} />
+                </div>
+              </CardBody>
+              <CardBody tight>
+                <DataTable
+                  columns={historyColumns}
+                  rows={reportRows}
+                  keyField="recordId"
+                  emptyTitle="No attendance reports found"
+                  emptyDescription="Submitted attendance records matching your filters will appear here."
+                />
+              </CardBody>
+            </Card>
+          </div>
 
           <div className="mt-2">
             <Card>

@@ -1,4 +1,4 @@
-﻿const express = require('express');
+const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
@@ -39,8 +39,8 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 if (!env.isProduction) app.use(morgan('dev'));
 
 app.get('/api/health', (req, res) => res.json({ success: true, message: 'Hindusthan Department ERP API is running', data: { env: env.nodeEnv, time: new Date().toISOString() } }));

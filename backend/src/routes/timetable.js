@@ -61,13 +61,10 @@ const conflictContext = async () => {
  * fall back to it instead of failing the whole write with a 502. Conflict
  * checks already ran on this side before either call.
  */
-const writeTimetableAction = async (specificAction, fallbackAction, payload, actor) => {
-  try {
-    return await appsScript.post(specificAction, payload, actor);
-  } catch (error) {
-    if (!/Unknown (?:GET|POST) action/.test(String(error && error.message))) throw error;
-    return appsScript.post(fallbackAction, payload, actor);
-  }
+const writeTimetableAction = async (_specificAction, fallbackAction, payload, actor) => {
+  // Conflict/scope validation is enforced in backend; use generic sheet action.
+  // (Deployed Apps Script may still contain stale timetable conflict logic.)
+  return appsScript.post(fallbackAction, payload, actor);
 };
 
 // --------------------------------------------------------------- grid (read)
@@ -450,8 +447,8 @@ router.use(
     updateSpec: { ...SPECS.timetable },
     listSpec: { day: {}, semester: {}, subjectCode: {}, departmentId: {} },
     searchFields: ['day', 'subjectCode', 'subjectName'],
-    // One subject can only occupy a given day + start time + semester + department once.
-    uniqueKeys: [['day', 'startTime', 'semester', 'departmentId', 'subjectCode']],
+    // Real conflict rules are enforced by timetableConflicts (slot + faculty/time overlap).
+    uniqueKeys: [],
     roles: {
       read: ['admin', 'hod', 'faculty', 'student'],
       create: ['admin', 'hod', 'faculty'],

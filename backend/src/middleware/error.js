@@ -22,13 +22,15 @@ const errorHandler = (error, req, res, next) => {
   if (error instanceof ApiError) {
     return res.status(error.status).json({ success: false, message: error.message, ...(error.details ? { errors: error.details } : {}) });
   }
-  const status = error && error.status ? error.status : 500;
+  const status = error && (error.status || error.statusCode) ? (error.status || error.statusCode) : 500;
   if (!env.isProduction) {
     // eslint-disable-next-line no-console
     console.error('[error]', error);
   }
   const message =
-    status === 502
+    status === 413 || error?.type === 'entity.too.large'
+      ? 'Upload is too large. Please use a file under 15 MB.'
+      : status === 502
       ? error.message || 'The data store is currently unavailable. Please try again shortly.'
       : status >= 500
         ? 'Something went wrong while processing your request.'

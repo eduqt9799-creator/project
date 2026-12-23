@@ -77,7 +77,8 @@ export const TimetableGrid = ({ rows = [], periods = [], canEdit = false, onCell
   }, [periods, rows]);
 
   const columns = useMemo(() => {
-    // Use reference structure; hydrate period timings from DB when available.
+    // Use reference structure for layout/order; period timings are DB-driven when present.
+    // Fallback times are only for empty slots so layout renders; existing DB times win.
     const base = REFERENCE_COLUMNS.map((col) => {
       if (col.kind !== 'period') return col;
       const db = periodByNumber.get(col.periodNumber);
@@ -87,7 +88,6 @@ export const TimetableGrid = ({ rows = [], periods = [], canEdit = false, onCell
         endTime: db?.endTime || col.endTime,
       };
     });
-    // Append any extra DB periods not in reference (keeps data visible, no hardcoded entries).
     const extra = [...periodByNumber.values()]
       .filter((p) => !REFERENCE_COLUMNS.some((c) => c.kind === 'period' && c.periodNumber === p.periodNumber))
       .sort((a, b) => a.periodNumber - b.periodNumber)

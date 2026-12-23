@@ -836,7 +836,7 @@ const colRef = (idx) => { let n = idx + 1, s=''; while(n>0){ const m=(n-1)%26; s
 const reportXlsx = ({ title, columns, rows, filters = {} }) => {
   const stamp = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true });
   const filterText = Object.entries(filters).filter(([,v]) => v !== undefined && v !== null && String(v).trim() !== '').map(([k,v]) => `${k}=${v}`).join(', ') || 'None';
-  const headerRows = [[BRAND.collegeName],[title],[`Generated: ${stamp} (IST)`],[`Filters: ${filterText}`],[],columns.map((c) => reportColumnLabel(c))];
+  const headerRows = [['Hindusthan College of Engineering and Technology'],[title],[`Generated: ${stamp} (IST)`],[`Filters: ${filterText}`],[],columns.map((c) => reportColumnLabel(c))];
   const bodyRows = rows.map((row) => columns.map((c) => row[c] ?? ''));
   const all = [...headerRows, ...bodyRows];
   const sheetRows = all.map((cells, rIdx) => `<row r="${rIdx + 1}">${cells.map((cell, cIdx) => {
@@ -852,7 +852,7 @@ const reportXlsx = ({ title, columns, rows, filters = {} }) => {
   const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`;
   const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
   const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`;
-  return createStoredZip([
+  return buildZip([
     { name: '[Content_Types].xml', data: Buffer.from(contentTypes, 'utf8') },
     { name: '_rels/.rels', data: Buffer.from(rels, 'utf8') },
     { name: 'xl/workbook.xml', data: Buffer.from(workbookXml, 'utf8') },

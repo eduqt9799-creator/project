@@ -186,6 +186,31 @@ export const materialsApi = {
   ...resource('/materials'),
   mine: (params) => http.get('/materials/mine', params),
   teachable: () => http.get('/materials/teachable'),
+  upload: (file, onProgress) => {
+    const readAsBase64 = (f) => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        resolve(result.includes(',') ? result.split(',').pop() : result);
+      };
+      reader.onerror = () => reject(new Error('Could not read the selected file.'));
+      reader.readAsDataURL(f);
+    });
+    return readAsBase64(file).then((dataBase64) => api.post('/materials/upload', {
+      fileName: file.name,
+      mimeType: file.type || '',
+      dataBase64,
+    }, {
+      onUploadProgress: (evt) => {
+        if (!onProgress) return;
+        const total = evt.total || file.size || 0;
+        const loaded = evt.loaded || 0;
+        onProgress(total ? Math.min(100, Math.round((loaded / total) * 100)) : 0);
+      },
+      timeout: 120000,
+    }).then((r) => r.data));
+  },
+  download: (id, fallbackName = 'material') => downloadFromUrl(`${api.defaults.baseURL}/materials/${id}/download`, fallbackName),
 };
 export const timetableApi = {
   ...resource('/timetable'),
@@ -255,6 +280,7 @@ export const periodAttendanceApi = {
   submit: (body) => http.post('/faculty-period-attendance/submit', body),
   requestCorrection: (id, body) => http.post(`/faculty-period-attendance/${id}/correction-request`, body),
   decideCorrection: (id, body) => http.post(`/faculty-period-attendance/${id}/correction-decision`, body),
+  applyCorrection: (id, body) => http.post(`/faculty-period-attendance/${id}/apply-correction`, body),
   settings: (params) => http.get('/faculty-period-attendance/settings', params),
   saveSettings: (body) => http.put('/faculty-period-attendance/settings', body),
   reconcile: (body) => http.post('/faculty-period-attendance/reconcile', body || {}),

@@ -44,7 +44,7 @@ var DEPARTMENT_OWNED_TABLES = [
   'AttendanceSessions', 'AttendancePdfs', 'FacultyPeriodAttendance',
   'AttendanceAuditLogs', 'AttendanceSettings', 'SubjectAllocations',
   'Materials', 'Assignments', 'AssignmentSubmissions', 'Marks', 'Timetable',
-  'Exams', 'Announcements', 'StudentLetterRequests', 'LetterApprovalHistory',
+  'Exams', 'ExamNumberOptions', 'Announcements', 'StudentLetterRequests', 'LetterApprovalHistory',
   'LetterNotifications',
 ];
 
@@ -101,6 +101,11 @@ var SCHEMA = {
     'createdAt', 'updatedAt', 'originalStatus', 'correctionReason',
     'pendingAttendanceJson', 'correctionDecisionReason', 'correctedBy',
     'correctedByName', 'correctedAt',
+    'correctionRequestBy', 'correctionRequestByName', 'correctionRequestedAt',
+    'correctionApprovedBy', 'correctionApprovedByName', 'correctionApprovedAt',
+    'correctionApprovedFacultyId', 'correctionApprovedFacultyName',
+    'correctionAuthorizedRegisterNumbers', 'correctionRemarks',
+    'originalAttendanceJson', 'correctedAttendanceJson', 'correctionEditUsedAt',
   ],
   AttendanceAuditLogs: [
     'logId', 'recordId', 'action', 'previousStatus', 'newStatus', 'performedBy',
@@ -139,7 +144,7 @@ var SCHEMA = {
   ],
   Materials: [
     'materialId', 'title', 'description', 'subjectCode', 'subjectName', 'semester',
-    'fileUrl', 'fileId', 'fileName', 'uploadedBy', 'uploadedById', 'departmentId',
+    'fileUrl', 'fileId', 'fileName', 'mimeType', 'fileSize', 'uploadedBy', 'uploadedById', 'departmentId',
     'departmentName', 'createdAt', 'updatedAt', 'facultyId', 'facultyName',
     'visibility', 'status', 'uploadDate', 'uploadedDate',
   ],
@@ -171,8 +176,12 @@ var SCHEMA = {
     'rowCount', 'replacedRowCount', 'snapshotJson', 'notes', 'createdAt',
   ],
   Exams: [
-    'examId', 'examName', 'examType', 'subjectCode', 'subjectName', 'semester',
-    'date', 'startTime', 'endTime', 'room', 'departmentId', 'departmentName',
+    'examId', 'examName', 'examType', 'examNumber', 'subjectCode', 'subjectName', 'semester',
+    'date', 'startTime', 'endTime', 'duration', 'examDetails', 'publishStatus',
+    'room', 'departmentId', 'departmentName', 'createdAt', 'updatedAt',
+  ],
+  ExamNumberOptions: [
+    'optionId', 'examType', 'examNumber', 'status', 'departmentId', 'departmentName',
     'createdAt', 'updatedAt',
   ],
   Announcements: [
@@ -238,6 +247,7 @@ var PK = {
   Timetable: 'timetableId',
   TimetableHistory: 'historyId',
   Exams: 'examId',
+  ExamNumberOptions: 'optionId',
   Announcements: 'announcementId',
   StudentLetterRequests: 'letterRequestId',
   LetterApprovalHistory: 'historyId',
@@ -269,6 +279,7 @@ var ID_PREFIX = {
   Timetable: 'TTB',
   TimetableHistory: 'TTH',
   Exams: 'EXM',
+  ExamNumberOptions: 'EXN',
   Announcements: 'ANN',
   StudentLetterRequests: 'SLR',
   LetterApprovalHistory: 'LAH',
@@ -330,6 +341,10 @@ var TABLE_BY_RESOURCE = {
   timetablehistory: 'TimetableHistory',
   exam: 'Exams',
   exams: 'Exams',
+  exam_number_option: 'ExamNumberOptions',
+  exam_number_options: 'ExamNumberOptions',
+  examnumberoption: 'ExamNumberOptions',
+  examnumberoptions: 'ExamNumberOptions',
   announcement: 'Announcements',
   announcements: 'Announcements',
   student_letter_request: 'StudentLetterRequests',
@@ -364,6 +379,7 @@ var DEPARTMENT_FIELD = {
   Timetable: 'departmentId',
   TimetableHistory: 'departmentId',
   Exams: 'departmentId',
+  ExamNumberOptions: 'departmentId',
   Announcements: 'departmentId',
   StudentLetterRequests: 'departmentId',
   LetterApprovalHistory: 'departmentId',
@@ -1441,6 +1457,115 @@ function getPdfFolder_() {
   return folder;
 }
 
+function getMaterialsFolder_() {
+  var configured = setting_('MATERIALS_FOLDER_ID');
+  if (configured) return DriveApp.getFolderById(configured);
+  var cached = props_().getProperty('MATERIALS_FOLDER_ID');
+  if (cached) {
+    try { return DriveApp.getFolderById(cached); } catch (error) { /* recreate */ }
+  }
+  var folder;
+  var matches = DriveApp.getFoldersByName('ERP Study Materials');
+  folder = matches.hasNext() ? matches.next() : DriveApp.createFolder('ERP Study Materials');
+  props_().setProperty('MATERIALS_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+function materialExtension_(name) {
+  var n = String(name || '').trim().toLowerCase();
+  var m = n.match(/\.([a-z0-9]+)$/);
+  return m ? m[1] : '';
+}
+
+function materialMimeMeta_(fileName, mimeType) {
+  var ext = materialExtension_(fileName);
+  var allowed = {
+    pdf:{mime:'application/pdf'}, doc:{mime:'application/msword'},
+    docx:{mime:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'},
+    ppt:{mime:'application/vnd.ms-powerpoint'},
+    pptx:{mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation'},
+    jpg:{mime:'image/jpeg'}, jpeg:{mime:'image/jpeg'}, png:{mime:'image/png'}, gif:{mime:'image/gif'}, webp:{mime:'image/webp'}
+  };
+  var meta = allowed[ext];
+  if (!meta) return null;
+  var mime = String(mimeType || '').trim().toLowerCase();
+  if (ext === 'jpg' || ext === 'jpeg') meta.mime = (mime === 'image/jpg' ? 'image/jpeg' : (mime || meta.mime));
+  return { ext: ext, mime: meta.mime };
+}
+
+function sanitizeFileName_(name, fallback) {
+  var base = String(name || '').trim().replace(/[\\\/\?\%\*\:\|\"\<\>\r\n\t]+/g, '_').replace(/\s+/g, ' ').trim();
+  if (!base) base = fallback || ('file_' + Date.now());
+  return base.slice(0, 160);
+}
+
+function uploadMaterialFile_(body, actor) {
+  assertActor_(actor, ['admin', 'hod', 'faculty']);
+  var fileName = sanitizeFileName_(body.fileName, 'study-material');
+  var mimeType = String(body.mimeType || '').trim().toLowerCase();
+  var dataBase64 = String(body.dataBase64 || '');
+  if (!dataBase64) throw new Error('Choose a file to upload.');
+  var meta = materialMimeMeta_(fileName, mimeType);
+  if (!meta) throw new Error('Only PDF, DOC, DOCX, PPT, PPTX, and image files are allowed.');
+  var bytes;
+  try { bytes = Utilities.base64Decode(dataBase64); }
+  catch (error) { throw new Error('The selected file could not be read.'); }
+  if (!bytes || !bytes.length) throw new Error('The selected file is empty.');
+  if (bytes.length > 15 * 1024 * 1024) throw new Error('File exceeds the 15 MB limit.');
+  var folder = getMaterialsFolder_();
+  var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Kolkata', 'yyyyMMdd-HHmmss');
+  var safeName = stamp + '_' + fileName;
+  var file = folder.createFile(Utilities.newBlob(bytes, meta.mime, safeName));
+  return { fileId: file.getId(), fileName: fileName, storedName: safeName, mimeType: meta.mime, size: bytes.length };
+}
+
+function findMaterialById_(materialId) {
+  var id = String(materialId || '').trim();
+  if (!id) return null;
+  var rows = readSheet_('Materials');
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].materialId || '') === id) return rows[i];
+  }
+  return null;
+}
+
+function canReadMaterial_(material, actor) {
+  if (!actor) return false;
+  var role = String(actor.role || '').toLowerCase();
+  if (role === 'admin') return true;
+  var actorDept = String(actor.departmentId || '');
+  var rowDept = String((material && material.departmentId) || '');
+  if (actorDept && rowDept && actorDept !== rowDept) return false;
+  var visibility = String((material && material.visibility) || 'all').toLowerCase();
+  if (role === 'hod') return true;
+  if (role === 'faculty') return visibility !== 'students';
+  if (role === 'student') return !(visibility === 'faculty' || visibility === 'hod');
+  return false;
+}
+
+function downloadMaterialFile_(body, actor) {
+  assertActor_(actor, ['admin', 'hod', 'faculty', 'student']);
+  var materialId = String(body.materialId || body.id || '').trim();
+  var material = findMaterialById_(materialId);
+  if (!material) throw new Error('No study material found with id ' + materialId + '.');
+  if (!canReadMaterial_(material, actor)) throw new Error('You do not have permission to access this file.');
+  var fileId = String(material.fileId || '').trim();
+  if (!fileId) throw new Error('No uploaded file is attached to this material.');
+  var file;
+  try { file = DriveApp.getFileById(fileId); }
+  catch (error) { throw new Error('The stored file is no longer reachable in Drive. Ask faculty to upload it again.'); }
+  var blob = file.getBlob();
+  var bytes = blob.getBytes();
+  return {
+    materialId: materialId,
+    fileId: fileId,
+    fileName: String(material.fileName || file.getName() || 'material'),
+    mimeType: String(blob.getContentType() || material.mimeType || 'application/octet-stream'),
+    size: bytes.length,
+    base64: Utilities.base64Encode(bytes)
+  };
+}
+
 function attendancePdfFileName_(session) {
   var dept = String(session.departmentId || 'CS01').trim().toUpperCase();
   var sem = 'SEM-' + String(session.semester).padStart(2, '0');
@@ -1609,12 +1734,13 @@ function timetableConflicts_(entry, excludeId) {
   if (periodNumber_(entry.periodNumber) === '') errors.push('A valid period number (1-20) is required.');
 
   var day = String(entry.day || '').trim();
+  var dayKey = day.toLowerCase();
   var departmentId = String(entry.departmentId || '').trim();
   var semester = Number(entry.semester);
   var section = sectionOf_(entry.section);
   var subjectCode = String(entry.subjectCode || '').trim().toUpperCase();
   var facultyId = String(entry.facultyId || '').trim();
-  var facultyName = String(entry.facultyName || '').trim();
+  var facultyName = String(entry.facultyName || '').trim().toLowerCase();
   var exclude = String(excludeId || '').trim();
 
   if (subjectCode) {
@@ -1653,23 +1779,28 @@ function timetableConflicts_(entry, excludeId) {
     var id = String(row.timetableId || '').trim();
     if (exclude && id === exclude) return;
     if (String(row.departmentId || '').trim() !== departmentId) return;
-    if (String(row.day || '').trim() !== day) return;
-    if (!overlapsTime_(start, end, row.startTime, row.endTime)) return;
+    if (String(row.day || '').trim().toLowerCase() !== dayKey) return;
+
+    var sameSectionSlot = sectionOf_(row.section) === section &&
+      Number(row.semester) === semester &&
+      String(periodNumber_(row.periodNumber)) === String(periodNumber_(entry.periodNumber));
+    var timeOverlap = overlapsTime_(start, end, row.startTime, row.endTime);
+    if (!timeOverlap && !sameSectionSlot) return;
 
     var rowFacultyId = String(row.facultyId || '').trim();
     var rowFacultyName = String(row.facultyName || '').trim();
-    if (facultyId && rowFacultyId && facultyId === rowFacultyId) {
-      errors.push(rowFacultyName + ' is already assigned to ' + String(row.subjectCode || '') +
-        ' on ' + day + ' at ' + row.startTime + '.');
-    } else if (!facultyId && !rowFacultyId && facultyName && facultyName === rowFacultyName) {
-      errors.push(facultyName + ' is already assigned on ' + day + ' at ' + row.startTime + '.');
+    var sameFaculty = (facultyId && rowFacultyId && facultyId === rowFacultyId) ||
+      (!facultyId && !rowFacultyId && facultyName && facultyName === String(rowFacultyName || '').trim().toLowerCase());
+    if (sameFaculty && timeOverlap) {
+      errors.push((rowFacultyName || facultyName || 'This faculty member') + ' is already assigned to ' + String(row.subjectCode || 'another class') +
+        ' on ' + day + ' ' + String(row.startTime || start) + '-' + String(row.endTime || end) + '. Choose a different period/time.');
     }
 
-    if (sectionOf_(row.section) === section &&
-        Number(row.semester) === semester &&
-        String(periodNumber_(row.periodNumber)) === String(periodNumber_(entry.periodNumber))) {
-      errors.push('Period ' + periodNumber_(entry.periodNumber) + ' on ' + day + ' already has an entry for semester ' +
-        semester + ' section ' + section + ' (' + String(row.subjectCode || '') + '). Clear it first.');
+    var sameExact = sameSectionSlot && timeOverlap
+      && String(row.subjectCode || '').trim().toUpperCase() === subjectCode
+      && String(row.facultyId || '').trim() === facultyId;
+    if (sameExact) {
+      errors.push('This exact timetable entry already exists for Semester ' + semester + ' Section ' + section + ' on ' + day + ' Period ' + periodNumber_(entry.periodNumber) + '.');
     }
   });
 
@@ -1984,6 +2115,18 @@ function doPost(e) {
       return ok_(pdf.reused
         ? 'Existing PDF reused: attendance has not changed since version ' + pdf.version + '.'
         : 'Attendance PDF generated (version ' + pdf.version + ').', pdf);
+    }
+
+    if (action === 'upload_material_file') {
+      var actor = actorOf_(body, ['admin', 'hod', 'faculty']);
+      var uploadedMaterial = uploadMaterialFile_(body, actor);
+      return ok_('Material file uploaded.', uploadedMaterial);
+    }
+
+    if (action === 'download_material_file') {
+      var actor = actorOf_(body, ['admin', 'hod', 'faculty', 'student']);
+      var materialFile = downloadMaterialFile_(body, actor);
+      return ok_('Material file ready.', materialFile);
     }
 
     if (action === 'download_attendance_pdf') {

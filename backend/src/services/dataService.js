@@ -191,6 +191,7 @@ module.exports = {
   timetableHistory: () => list('timetable_history'),
   staffPeriodAlterations: () => list('staff_period_alterations'),
   exams: () => list('exams'),
+  examNumberOptions: () => list('exam_number_options'),
   announcements: () => list('announcements'),
   notifications: () => list('notifications'),
   studentLetterRequests: () => list('student_letter_requests'),

@@ -180,6 +180,25 @@ export const PasswordInput = ({ label, required, error, hint, className, ...rest
  * feel stuck: the table flipped to a spinner per character and requests piled up.
  * Keep the text local and hand the value out only once typing pauses.
  */
+
+export const FileInput = ({ label, required, error, hint, className, accept, fileName, progress, onFileChange, buttonLabel = 'Choose File', disabled }) => (
+  <FormField label={label} required={required} error={error} hint={hint} className={className}>
+    <div>
+      <label className={`btn btn-secondary${disabled ? ' disabled' : ''}`} style={{ display: 'inline-flex', cursor: disabled ? 'not-allowed' : 'pointer', gap: 8, alignItems: 'center' }}>
+        <input type="file" accept={accept} style={{ display: 'none' }} disabled={disabled}
+          onChange={(e) => { const f = e.target.files?.[0] || null; onFileChange?.(f, e); e.target.value = ''; }} />
+        {buttonLabel}
+      </label>
+      {fileName ? <div className="muted" style={{ marginTop: 8, fontSize: '0.85rem', wordBreak: 'break-word' }}>Selected: <span className="strong" style={{ color: 'var(--text)' }}>{fileName}</span></div> : <div className="muted" style={{ marginTop: 8, fontSize: '0.85rem' }}>No file selected</div>}
+      {typeof progress === 'number' && progress >= 0 ? (
+        <div style={{ marginTop: 8 }}>
+          <div className="progress" style={{ height: 8 }}><div className="progress-bar info" style={{ width: `${Math.max(0, Math.min(100, progress))}%` }} /></div>
+          <div className="muted" style={{ fontSize: '0.75rem', marginTop: 4 }}>{progress >= 100 ? 'Upload complete' : `Uploading... ${progress}%`}</div>
+        </div>
+      ) : null}
+    </div>
+  </FormField>
+);
 export const SearchBar = ({ value, onChange, placeholder = 'Search...', className = '', delay = 350 }) => {
   const [text, setText] = useState(value ?? '');
   const typing = useRef(false);

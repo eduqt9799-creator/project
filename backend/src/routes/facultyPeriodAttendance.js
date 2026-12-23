@@ -54,7 +54,7 @@ const sessionForPdf = async (record) => {
   return session;
 };
 
-const visibleTo = async (record, user) => {
+const visibleTo = async (record, user, options = {}) => {
   if (user.role === 'admin') return;
   if (record.departmentId && record.departmentId !== user.departmentId) {
     throw forbidden('This period belongs to another department.');
@@ -65,7 +65,8 @@ const visibleTo = async (record, user) => {
       me &&
       ((record.facultyId && record.facultyId === me.facultyId) ||
         (record.facultyName && String(record.facultyName).toLowerCase() === String(me.name || '').toLowerCase()));
-    if (!mine) throw forbidden('This period belongs to another faculty member.');
+    const approvedMine = options.allowApprovedCorrection && me && String(record.correctionApprovedFacultyId || '').trim() === String(me.facultyId || '').trim() && String(record.submissionStatus || '').toUpperCase() === 'CORRECTION_APPROVED' && !String(record.correctionEditUsedAt || '').trim();
+    if (!mine && !approvedMine) throw forbidden('This period belongs to another faculty member.');
   }
 };
 
@@ -123,16 +124,24 @@ router.put(
 
 router.get(
   '/export',
-  requireRole('hod', 'admin'),
+  requireRole('faculty', 'hod', 'admin'),
   asyncHandler(async (req, res) => {
     const format = String(req.query.format || 'csv').toLowerCase();
     if (!['csv', 'pdf', 'docx', 'xlsx'].includes(format)) throw badRequest('Unsupported format. Use pdf, xlsx, docx, or csv.');
-    const rows = await service.exportStudentRows(req.user, req.query);
-    const suffix = [req.query.from || req.query.startDate || 'all', req.query.to || req.query.endDate || 'all'].join('-to-');
-    const filters = { from: req.query.from || req.query.startDate || '', to: req.query.to || req.query.endDate || '', faculty: req.query.faculty || '', status: req.query.status || '', subject: req.query.subject || '' };
+    const query = { ...req.query };
+    if (req.user.role === 'faculty') {
+      const me = await resolveFacultyRow(req.user);
+      if (!me) throw forbidden('No faculty record is linked to your account.');
+      query.facultyId = me.facultyId;
+      delete query.faculty;
+      delete query.departmentId;
+    }
+    const rows = await service.exportStudentRows(req.user, query);
+    const suffix = [query.from || query.startDate || 'all', query.to || query.endDate || 'all'].join('-to-');
+    const filters = { from: query.from || query.startDate || '', to: query.to || query.endDate || '', faculty: query.faculty || '', status: query.status || '', subject: query.subject || '' };
     if (format === 'pdf' || format === 'docx' || format === 'xlsx') {
       const { reportPdf, reportDocx, reportXlsx } = require('../services/letterDocuments');
-      const title = 'Faculty Period Attendance Report';
+      const title = req.user.role === 'faculty' ? 'My Attendance Report' : 'Faculty Period Attendance Report';
       const buffer = format === 'pdf' ? reportPdf({ title, columns: EXPORT_COLUMNS, rows, filters }) : format === 'xlsx' ? reportXlsx({ title, columns: EXPORT_COLUMNS, rows, filters }) : reportDocx({ title, columns: EXPORT_COLUMNS, rows, filters });
       const type = format === 'pdf' ? 'application/pdf' : format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
       res.setHeader('Content-Type', type);
@@ -340,9 +349,25 @@ router.post(
     });
     return res.json({
       success: true,
-      message: result.decision === 'approved' ? 'Correction approved and attendance saved' : 'Correction rejected',
+      message: result.decision === 'approved' ? 'Correction approved. Only the requesting faculty can now edit this attendance record once.' : 'Correction request rejected.',
       data: result,
     });
+  })
+);
+
+router.post(
+  '/:id/apply-correction',
+  requireRole('faculty'),
+  asyncHandler(async (req, res) => {
+    const record = await service.findRecord(req.params.id);
+    await visibleTo(record, req.user, { allowApprovedCorrection: true });
+    const result = await service.applyApprovedCorrection({
+      record,
+      entries: req.body.students,
+      user: req.user,
+      actor: actorOf(req),
+    });
+    return res.json({ success: true, message: 'Attendance correction saved. Temporary edit access has been revoked.', data: result });
   })
 );
 

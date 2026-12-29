@@ -13,7 +13,7 @@
 	},
 	"upload_source_maps": true,
 "vars": {
-  "CLIENT_URL": "https://hindusthan-erp-frontend.pages.dev,https://localhost",
+  "CLIENT_URL": "https://hindusthan-erp-frontend.pages.dev,https://64afd765.hindusthan-erp-frontend.pages.dev,http://localhost:5173",
     "APPS_SCRIPT_ALLOW_LEGACY_PLAINTEXT": "false",
     "NODE_ENV": "production"
 }
